@@ -4,12 +4,26 @@
 // Serves full engine log, AVB deep diagnostic dump, mediaconfig snippets, and
 // Audio Bus Probe JSON over BMW Wi-Fi (wlan_bridge, port 18895).
 // Strictly Node 8 / ES2017 compatible (no optional chaining, nullish coalescing, or spread).
+var fs = require('fs');
 var http = require('http');
 var os = require('os');
+var path = require('path');
 var url = require('url');
+var zlib = require('zlib');
 
 var DEFAULT_PORT = 18895;
 var FALLBACK_HOST = '172.16.222.97';
+
+var MAX_FILE_BYTES = 4 * 1024 * 1024;
+var MAX_TOTAL_BYTES = 16 * 1024 * 1024;
+var MAX_FILES = 64;
+var SAFE_NAME_RE = /^[A-Za-z0-9_.-]{1,120}$/;
+
+var ALLOW_DIRS = [
+    { tag: 'audiomanager', dir: '/usr/share/audiomanager', exts: ['.bin', '.xml', '.cfg', '.json'] },
+    { tag: 'mediaconfig',  dir: '/etc/mediaconfig',         exts: ['.xml', '.cfg'] },
+    { tag: 'alsa',         dir: '/usr/share/alsa/alsa.conf.d', exts: ['.conf'] }
+];
 
 var SEC_HEADERS = {
     'Cache-Control': 'no-store',
@@ -97,11 +111,248 @@ function sendText(res, status, body, contentType, extraHeaders) {
     res.end(body);
 }
 
+function sendBytes(res, status, buf, contentType, extraHeaders) {
+    var payload = Buffer.isBuffer(buf) ? buf : Buffer.from(buf || '');
+    var hdrs = {
+        'Content-Type': contentType || 'application/octet-stream',
+        'Content-Length': payload.length
+    };
+    var k;
+    for (k in SEC_HEADERS) {
+        if (Object.prototype.hasOwnProperty.call(SEC_HEADERS, k)) hdrs[k] = SEC_HEADERS[k];
+    }
+    if (extraHeaders) {
+        for (k in extraHeaders) {
+            if (Object.prototype.hasOwnProperty.call(extraHeaders, k)) hdrs[k] = extraHeaders[k];
+        }
+    }
+    res.writeHead(status, hdrs);
+    res.end(payload);
+}
+
+function hasAllowedExt(name, exts) {
+    var low = String(name || '').toLowerCase();
+    for (var i = 0; i < exts.length; i++) {
+        var ext = exts[i];
+        if (low.length > ext.length && low.slice(low.length - ext.length) === ext) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function collectConfigFiles(opts) {
+    var o = opts || {};
+    var fsMod = o.fsMod || fs;
+    var pHelper = typeof o.pathHelper === 'function' ? o.pathHelper : function (p) { return p; };
+    var files = [];
+    var skipped = [];
+    var totalBytes = 0;
+
+    for (var d = 0; d < ALLOW_DIRS.length; d++) {
+        var spec = ALLOW_DIRS[d];
+        var dirPath = pHelper(spec.dir);
+        var entries;
+        try {
+            entries = fsMod.readdirSync(dirPath);
+        } catch (e) {
+            continue;
+        }
+        if (!Array.isArray(entries)) continue;
+        for (var i = 0; i < entries.length; i++) {
+            var name = String(entries[i] || '');
+            if (!name || name === '.' || name === '..' || name.indexOf('..') !== -1) continue;
+            if (!SAFE_NAME_RE.test(name)) continue;
+            if (!hasAllowedExt(name, spec.exts)) continue;
+            var fullPath = path.join(dirPath, name);
+            var origPath = spec.dir + '/' + name;
+            var st;
+            try {
+                st = fsMod.statSync(fullPath);
+            } catch (e2) {
+                skipped.push({ id: spec.tag + '/' + name, origPath: origPath, reason: 'stat_failed' });
+                continue;
+            }
+            if (!st || !st.isFile || !st.isFile()) continue;
+            var size = typeof st.size === 'number' ? st.size : 0;
+            if (size > MAX_FILE_BYTES) {
+                skipped.push({ id: spec.tag + '/' + name, origPath: origPath, size: size, reason: 'too_large' });
+                continue;
+            }
+            if (files.length >= MAX_FILES) {
+                skipped.push({ id: spec.tag + '/' + name, origPath: origPath, size: size, reason: 'max_files' });
+                continue;
+            }
+            if (totalBytes + size > MAX_TOTAL_BYTES) {
+                skipped.push({ id: spec.tag + '/' + name, origPath: origPath, size: size, reason: 'max_total_bytes' });
+                continue;
+            }
+            files.push({
+                id: spec.tag + '/' + name,
+                tag: spec.tag,
+                name: name,
+                origPath: origPath,
+                fullPath: fullPath,
+                size: size,
+                mtimeSec: st.mtime ? Math.floor(st.mtime.getTime() / 1000) : 0
+            });
+            totalBytes += size;
+        }
+    }
+
+    files.sort(function (a, b) {
+        if (a.tag !== b.tag) return a.tag < b.tag ? -1 : 1;
+        if (a.name !== b.name) return a.name < b.name ? -1 : 1;
+        return 0;
+    });
+
+    return {
+        files: files,
+        skipped: skipped,
+        totalBytes: totalBytes
+    };
+}
+
+function writeOctal(buf, off, len, val) {
+    var s = Math.max(0, Math.floor(Number(val) || 0)).toString(8);
+    var width = len - 1;
+    while (s.length < width) s = '0' + s;
+    if (s.length > width) s = s.slice(s.length - width);
+    buf.write(s, off, width, 'ascii');
+    buf[off + width] = 0;
+}
+
+function makeTarHeader(entryName, size, mtimeSec) {
+    var hdr = Buffer.alloc(512, 0);
+    var nameBuf = Buffer.from(String(entryName || ''), 'ascii');
+    if (nameBuf.length <= 100) {
+        nameBuf.copy(hdr, 0);
+    } else {
+        var slash = String(entryName || '').lastIndexOf('/');
+        var prefix = slash > 0 ? String(entryName).slice(0, slash) : '';
+        var base = slash > 0 ? String(entryName).slice(slash + 1) : String(entryName);
+        Buffer.from(base, 'ascii').copy(hdr, 0, 0, Math.min(100, base.length));
+        Buffer.from(prefix, 'ascii').copy(hdr, 345, 0, Math.min(155, prefix.length));
+    }
+    writeOctal(hdr, 100, 8, 420);        /* 0644 */
+    writeOctal(hdr, 108, 8, 0);          /* uid */
+    writeOctal(hdr, 116, 8, 0);          /* gid */
+    writeOctal(hdr, 124, 12, size);      /* size */
+    writeOctal(hdr, 136, 12, mtimeSec);  /* mtime */
+    hdr.fill(0x20, 148, 156);            /* checksum field as spaces */
+    hdr[156] = 0x30;                     /* typeflag '0' regular file */
+    hdr.write('ustar\0', 257, 6, 'ascii');
+    hdr.write('00', 263, 2, 'ascii');
+
+    var sum = 0;
+    for (var i = 0; i < 512; i++) sum += hdr[i];
+    var chk = sum.toString(8);
+    while (chk.length < 6) chk = '0' + chk;
+    if (chk.length > 6) chk = chk.slice(chk.length - 6);
+    hdr.write(chk, 148, 6, 'ascii');
+    hdr[154] = 0;
+    hdr[155] = 0x20;
+    return hdr;
+}
+
+function appendTarEntry(chunks, entryName, dataBuf, mtimeSec) {
+    var data = Buffer.isBuffer(dataBuf) ? dataBuf : Buffer.from(dataBuf || '');
+    chunks.push(makeTarHeader(entryName, data.length, mtimeSec || 0));
+    if (data.length > 0) {
+        chunks.push(data);
+        var rem = data.length % 512;
+        if (rem !== 0) chunks.push(Buffer.alloc(512 - rem, 0));
+    }
+}
+
+function buildTarGz(collection, fsMod) {
+    var mod = fsMod || fs;
+    var col = collection || { files: [], skipped: [], totalBytes: 0 };
+    var list = Array.isArray(col.files) ? col.files : [];
+    var skipped = Array.isArray(col.skipped) ? col.skipped.slice() : [];
+    var chunks = [];
+    var archivedLines = [];
+    var usedBytes = 0;
+    var nowSec = Math.floor(Date.now() / 1000);
+
+    var fileEntries = [];
+    for (var i = 0; i < list.length; i++) {
+        var f = list[i];
+        var data;
+        try {
+            data = mod.readFileSync(f.fullPath);
+        } catch (e) {
+            skipped.push({ id: f.id, origPath: f.origPath, size: f.size, reason: 'read_failed' });
+            continue;
+        }
+        if (usedBytes + data.length > MAX_TOTAL_BYTES) {
+            skipped.push({ id: f.id, origPath: f.origPath, size: data.length, reason: 'max_total_bytes' });
+            continue;
+        }
+        usedBytes += data.length;
+        fileEntries.push({ id: f.id, origPath: f.origPath, data: data, mtimeSec: f.mtimeSec || nowSec });
+        archivedLines.push(f.id + '\t' + f.origPath + '\t' + data.length + ' B');
+    }
+
+    var manifest = [];
+    manifest.push('ASD-20D AudioManager & Config Archive');
+    manifest.push('at: ' + new Date().toISOString());
+    manifest.push('files: ' + fileEntries.length + ', bytes: ' + usedBytes);
+    manifest.push('');
+    manifest.push('=== ARCHIVED ===');
+    if (archivedLines.length) {
+        for (var j = 0; j < archivedLines.length; j++) manifest.push(archivedLines[j]);
+    } else {
+        manifest.push('(none)');
+    }
+    if (skipped.length) {
+        manifest.push('');
+        manifest.push('=== SKIPPED ===');
+        for (var k = 0; k < skipped.length; k++) {
+            var sk = skipped[k];
+            manifest.push(String(sk.id || '?') + '\t' + String(sk.origPath || '?') + '\t' + String(sk.reason || '?'));
+        }
+    }
+    appendTarEntry(chunks, 'manifest.txt', Buffer.from(manifest.join('\n') + '\n', 'utf8'), nowSec);
+
+    for (var m = 0; m < fileEntries.length; m++) {
+        var fe = fileEntries[m];
+        appendTarEntry(chunks, fe.id, fe.data, fe.mtimeSec);
+    }
+
+    chunks.push(Buffer.alloc(1024, 0));
+    return zlib.gzipSync(Buffer.concat(chunks));
+}
+
+function formatKb(bytes) {
+    var kb = (Number(bytes) || 0) / 1024;
+    if (kb < 10) return kb.toFixed(1) + ' KB';
+    return Math.round(kb) + ' KB';
+}
+
 function buildHtml(data) {
     var ips = (data.addrs && data.addrs.length) ? data.addrs.join(', ') : FALLBACK_HOST;
     var engineLog = data.engineLog || '(empty)';
     var avbDiag = data.avbDiag || '(empty)';
+    var bins = data.bins || { files: [], totalBytes: 0 };
+    var binFiles = Array.isArray(bins.files) ? bins.files : [];
     var combined = '=== ENGINE LOG ===\n' + engineLog + '\n\n=== AVB DIAG ===\n' + avbDiag;
+
+    var binsHtml = '';
+    if (binFiles.length) {
+        binsHtml = '<div class="list">';
+        for (var i = 0; i < binFiles.length; i++) {
+            var bf = binFiles[i];
+            var href = '/bin/' + encodeURIComponent(bf.tag) + '/' + encodeURIComponent(bf.name);
+            binsHtml += '<a class="item" href="' + href + '">' +
+                '<span class="iname">' + escapeHtml(bf.id) + '</span>' +
+                '<span class="isize">' + escapeHtml(formatKb(bf.size)) + '</span></a>';
+        }
+        binsHtml += '</div>';
+    } else {
+        binsHtml = '<pre>(none found)</pre>';
+    }
+
     return '<!doctype html><html><head><meta charset="utf-8">' +
         '<meta name="viewport" content="width=device-width,initial-scale=1">' +
         '<title>ASD-20D Logs &amp; AVB Diagnostics</title>' +
@@ -112,19 +363,28 @@ function buildHtml(data) {
         '.row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;}' +
         'a.btn,button.btn{display:inline-block;padding:11px 14px;border-radius:8px;text-decoration:none;border:0;font-size:14px;font-weight:600;cursor:pointer;color:#fff;background:#1e2d40;}' +
         'a.primary{background:#1b73e8;}' +
+        'a.bins{background:#6d3cc4;}' +
         'button.copy{background:#2d7d46;}' +
         'h2{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:#6fb2ff;margin:16px 0 6px 0;}' +
+        '.list{display:flex;flex-direction:column;gap:4px;background:#131b26;border:1px solid #263547;border-radius:8px;padding:8px;}' +
+        'a.item{display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border-radius:6px;text-decoration:none;color:#d6e3f0;font-size:12px;background:#182230;}' +
+        '.iname{font-family:monospace;word-break:break-all;}' +
+        '.isize{color:#8fa3ba;font-size:11px;margin-left:10px;white-space:nowrap;}' +
         'pre{margin:0;padding:12px;border-radius:8px;background:#131b26;border:1px solid #263547;color:#d6e3f0;font-size:11px;line-height:1.45;overflow-x:auto;white-space:pre-wrap;word-break:break-word;}' +
         '</style></head><body>' +
         '<h1>ASD-20D Diagnostics &amp; Logs</h1>' +
         '<div class="sub">BMW G31 LCI · HU_MGU ID7 · IP: ' + escapeHtml(ips) + ' · Read-only Wi-Fi export</div>' +
         '<div class="row">' +
         '<a class="btn primary" href="/bundle.txt?fresh=1">Download Full Bundle (asd20d-diag.txt)</a>' +
+        '<a class="btn bins" href="/bins.tar.gz">Download .bin + XML Archive (asd20d-am-bins.tar.gz · ' + binFiles.length + ' files, ' + escapeHtml(formatKb(bins.totalBytes)) + ')</a>' +
         '<button class="btn copy" type="button" onclick="copyAll()">Copy All</button>' +
         '<a class="btn" href="/engine.log">Engine Log</a>' +
         '<a class="btn" href="/avb.txt">AVB Diag</a>' +
         '<a class="btn" href="/probe.json">Probe JSON</a>' +
+        '<a class="btn" href="/bins.json">Bins JSON</a>' +
         '</div>' +
+        '<h2>AudioManager .bin &amp; Config Files (' + binFiles.length + ')</h2>' +
+        binsHtml +
         '<h2>Engine Log (/run/asd20d-engine.log)</h2>' +
         '<pre id="eng">' + escapeHtml(engineLog) + '</pre>' +
         '<h2>AVB Diagnostics (/run/asd20d-avb-diag.txt)</h2>' +
@@ -143,6 +403,8 @@ function WifiLogServer(opts) {
     this.getEngineLog = o.getEngineLog || function () { return ''; };
     this.getAvbDiag = o.getAvbDiag || function () { return ''; };
     this.getProbeJson = o.getProbeJson || function () { return '{}'; };
+    this.pathHelper = typeof o.pathHelper === 'function' ? o.pathHelper : function (p) { return p; };
+    this.fsMod = o.fsMod || fs;
     this.resolveAddresses = o.resolveAddresses || ownAddresses;
     this.log = o.log || { info: function () {}, warn: function () {} };
     this.server = null;
@@ -179,10 +441,12 @@ WifiLogServer.prototype._handleRequest = function (req, res) {
     }
     if (pathname === '/') {
         var addrInfo = this.resolveAddresses();
+        var bins = collectConfigFiles({ fsMod: this.fsMod, pathHelper: this.pathHelper });
         var html = buildHtml({
             addrs: addrInfo.all,
             engineLog: this.getEngineLog(),
-            avbDiag: this.getAvbDiag()
+            avbDiag: this.getAvbDiag(),
+            bins: bins
         });
         return sendText(res, 200, html, 'text/html; charset=utf-8');
     }
@@ -194,6 +458,63 @@ WifiLogServer.prototype._handleRequest = function (req, res) {
     }
     if (pathname === '/probe.json') {
         return sendText(res, 200, String(this.getProbeJson() || '{}'), 'application/json; charset=utf-8');
+    }
+    if (pathname === '/bins.json') {
+        var inv = collectConfigFiles({ fsMod: this.fsMod, pathHelper: this.pathHelper });
+        var pubFiles = [];
+        for (var i = 0; i < inv.files.length; i++) {
+            var it = inv.files[i];
+            pubFiles.push({ id: it.id, tag: it.tag, name: it.name, origPath: it.origPath, size: it.size });
+        }
+        return sendText(res, 200, JSON.stringify({
+            count: pubFiles.length,
+            totalBytes: inv.totalBytes,
+            files: pubFiles,
+            skipped: inv.skipped
+        }, null, 2), 'application/json; charset=utf-8');
+    }
+    if (pathname === '/bins.tar.gz') {
+        try {
+            var col = collectConfigFiles({ fsMod: this.fsMod, pathHelper: this.pathHelper });
+            var gz = buildTarGz(col, this.fsMod);
+            return sendBytes(res, 200, gz, 'application/gzip', {
+                'Content-Disposition': 'attachment; filename="asd20d-am-bins.tar.gz"'
+            });
+        } catch (e) {
+            return sendText(res, 500, 'Error building archive: ' + String(e && e.message ? e.message : e) + '\n');
+        }
+    }
+    if (pathname.indexOf('/bin/') === 0) {
+        var rawRel = pathname.slice(5);
+        var parts = rawRel.split('/');
+        if (parts.length !== 2) return sendText(res, 404, 'Not found\n');
+        var tag;
+        var fname;
+        try {
+            tag = decodeURIComponent(parts[0]);
+            fname = decodeURIComponent(parts[1]);
+        } catch (de) {
+            return sendText(res, 404, 'Not found\n');
+        }
+        if (!SAFE_NAME_RE.test(tag) || !SAFE_NAME_RE.test(fname) ||
+            tag.indexOf('..') !== -1 || fname.indexOf('..') !== -1) {
+            return sendText(res, 404, 'Not found\n');
+        }
+        var targetId = tag + '/' + fname;
+        var scan = collectConfigFiles({ fsMod: this.fsMod, pathHelper: this.pathHelper });
+        var match = null;
+        for (var j = 0; j < scan.files.length; j++) {
+            if (scan.files[j].id === targetId) { match = scan.files[j]; break; }
+        }
+        if (!match) return sendText(res, 404, 'Not found\n');
+        try {
+            var raw = this.fsMod.readFileSync(match.fullPath);
+            return sendBytes(res, 200, raw, 'application/octet-stream', {
+                'Content-Disposition': 'attachment; filename="' + match.name + '"'
+            });
+        } catch (re) {
+            return sendText(res, 500, 'Error reading file\n');
+        }
     }
     if (pathname === '/bundle.txt') {
         var fresh = parsed.query && (parsed.query.fresh === '1' || parsed.query.fresh === 'true');
@@ -264,6 +585,8 @@ WifiLogServer.prototype.stop = function () {
 
 module.exports = {
     WifiLogServer: WifiLogServer,
+    collectConfigFiles: collectConfigFiles,
+    buildTarGz: buildTarGz,
     ownAddresses: ownAddresses,
     privateAddress: privateAddress,
     DEFAULT_PORT: DEFAULT_PORT

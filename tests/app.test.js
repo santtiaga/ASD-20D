@@ -534,25 +534,44 @@ test('ui_mgu22.js renders all 5 tabs on both GPU Recorder (OP.GLYPHS, zero M.IMA
     }
 });
 
-test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json and rejects POST', async () => {
+test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json, bins archive/files and rejects POST & traversal', async () => {
+    const { execFileSync } = require('child_process');
+    const zlib = require('zlib');
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'asd20d_wifi_bins_'));
+    const wr = (rel, content) => {
+        const p = path.join(tmpRoot, rel);
+        fs.mkdirSync(path.dirname(p), { recursive: true });
+        fs.writeFileSync(p, content);
+    };
+    const smartxBytes = Buffer.from([0x08, 0x01, 0x12, 0x0a, 0x4d, 0x47, 0x55, 0x5f, 0x47, 0x57, 0x5f, 0x35, 0x00, 0xff]);
+    wr('usr/share/audiomanager/SmartXMGU.bin', smartxBytes);
+    wr('usr/share/audiomanager/AVBSourceSinkMGU.bin', Buffer.from([0x0a, 0x03, 0x41, 0x56, 0x42]));
+    wr('etc/mediaconfig/mediaapp_config_hu.xml', '<cfg><sink name="MediaSink_Front"/></cfg>\n');
+    wr('usr/share/alsa/alsa.conf.d/50-smartx.conf', 'pcm.smartx { type smartx }\n');
+    wr('etc/passwd', 'root:x:0:0:root:/root:/bin/sh\n');
+
     const srv = new wifiLog.WifiLogServer({
         port: 0,
         host: '127.0.0.1',
         getEngineLog: () => 'asd20d-engine: ready: 0.2.8\n',
         getAvbDiag: () => '=== ALSA PLUGINS ===\nlibasound_module_pcm_smartx.so\n',
         getProbeJson: () => '{"ok":true}',
-        getBundle: (fresh) => Promise.resolve('BUNDLE fresh=' + fresh + ' READY AVB PROBE')
+        getBundle: (fresh) => Promise.resolve('BUNDLE fresh=' + fresh + ' READY AVB PROBE'),
+        pathHelper: (absPath) => path.join(tmpRoot, String(absPath).replace(/^\/+/, ''))
     });
     const req = (method, p) => new Promise((resolve, reject) => {
         const r = http.request({ hostname: '127.0.0.1', port: srv.actualPort, method, path: p }, (res) => {
-            let body = '';
-            res.setEncoding('utf8');
-            res.on('data', (c) => { body += c; });
-            res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+            const chunks = [];
+            res.on('data', (c) => { chunks.push(c); });
+            res.on('end', () => {
+                const raw = Buffer.concat(chunks);
+                resolve({ status: res.statusCode, headers: res.headers, raw, body: raw.toString('utf8') });
+            });
         });
         r.on('error', reject);
         r.end();
     });
+    const tmpArchive = path.join(tmpRoot, 'downloaded.tar.gz');
     try {
         const port = await srv.start();
         assert.ok(port > 0);
@@ -560,6 +579,9 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         assert.equal(home.status, 200);
         assert.ok(home.body.includes('ASD-20D Diagnostics'));
         assert.ok(home.body.includes('asd20d-diag.txt'));
+        assert.ok(home.body.includes('/bins.tar.gz'));
+        assert.ok(home.body.includes('/bin/audiomanager/SmartXMGU.bin'));
+
         const bdl = await req('GET', '/bundle.txt?fresh=1');
         assert.equal(bdl.status, 200);
         assert.ok(String(bdl.headers['content-disposition'] || '').includes('asd20d-diag.txt'));
@@ -573,16 +595,63 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         const pr = await req('GET', '/probe.json');
         assert.equal(pr.status, 200);
         assert.equal(pr.body, '{"ok":true}');
+
+        const binsJson = await req('GET', '/bins.json');
+        assert.equal(binsJson.status, 200);
+        const inv = JSON.parse(binsJson.body);
+        assert.equal(inv.count, 4);
+        assert.deepEqual(
+            inv.files.map((f) => f.id).sort(),
+            [
+                'alsa/50-smartx.conf',
+                'audiomanager/AVBSourceSinkMGU.bin',
+                'audiomanager/SmartXMGU.bin',
+                'mediaconfig/mediaapp_config_hu.xml'
+            ]
+        );
+        assert.equal(inv.files.some((f) => f.id.includes('passwd')), false);
+
+        const oneBin = await req('GET', '/bin/audiomanager/SmartXMGU.bin');
+        assert.equal(oneBin.status, 200);
+        assert.equal(oneBin.headers['content-type'], 'application/octet-stream');
+        assert.deepEqual(oneBin.raw, smartxBytes);
+
+        const trav1 = await req('GET', '/bin/audiomanager/..%2F..%2Fetc%2Fpasswd');
+        assert.equal(trav1.status, 404);
+        const trav2 = await req('GET', '/bin/etc/passwd');
+        assert.equal(trav2.status, 404);
+
+        const gzResp = await req('GET', '/bins.tar.gz');
+        assert.equal(gzResp.status, 200);
+        assert.equal(gzResp.headers['content-type'], 'application/gzip');
+        assert.ok(String(gzResp.headers['content-disposition'] || '').includes('asd20d-am-bins.tar.gz'));
+        const ungz = zlib.gunzipSync(gzResp.raw);
+        assert.ok(ungz.length >= 2048);
+        fs.writeFileSync(tmpArchive, gzResp.raw);
+        const listOut = execFileSync('tar', ['-tzf', tmpArchive], { encoding: 'utf8' });
+        const entries = listOut.trim().split('\n').sort();
+        assert.deepEqual(entries, [
+            'alsa/50-smartx.conf',
+            'audiomanager/AVBSourceSinkMGU.bin',
+            'audiomanager/SmartXMGU.bin',
+            'manifest.txt',
+            'mediaconfig/mediaapp_config_hu.xml'
+        ]);
+
         const bad = await req('POST', '/');
         assert.equal(bad.status, 405);
     } finally {
         await srv.stop();
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
 });
 
-test('mgu-repo.json v0.2.8 schema: 1 integrity, on-car oap-sdk build, and renderd tools', () => {
+test('mgu-repo.json v0.2.8 schema: 1 integrity, app v0.2.9, on-car oap-sdk build, and renderd tools', () => {
     const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
+    const appJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
     assert.equal(repo.schema, 1);
+    assert.equal(appJson.version, '0.2.9');
+    assert.equal(appJson.requires['asd20d-engine'], '0.2.8');
     const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
     const appComp = repo.components.find((c) => c.id === 'asd20d');
     assert.ok(engineComp && appComp);

@@ -1,6 +1,6 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// MGU22 (iDrive 8) 60 fps GPU + software fallback UI for ASD-20D v0.2.2.
+// MGU22 (iDrive 8) 60 fps GPU + software fallback UI for ASD-20D v0.2.4.
 // Built directly on the OEM visual system from santtiaga/25-IHKA
 // (mgu22_theme.js, mgu22_assets.js, scale_geometry.js).
 // Strict Node 8 / ES2017 compatible.
@@ -17,7 +17,7 @@ var TABS = [
 
 var PROBE_ROWS_PER_PAGE = 7;
 
-var OUTPUT_SHORT = ['24k Overlay', 'CarPlay Mix', '48k Logic 7'];
+var OUTPUT_SHORT = ['OVERLAY 24K', 'CARPLAY MIX', 'SMARTX 5.1', 'AVB GW5 5.1', 'NAVI 24K'];
 var MODE_LABELS = ['COMFORT', 'ECO PRO', 'SPORT', 'SPORT+'];
 
 var VOLUME_STEPS = 25;
@@ -383,12 +383,15 @@ function renderDebugTab(cv, t, vm, actions) {
     var width = p.w - p.padX * 2;
     var eng = vm.engine;
 
-    MGU22.drawSectionLabel(cv, t, innerX, 128, 'ASD-20D v0.2.2 ENGINE & AUDIO MANAGER DIAGNOSTICS');
+    MGU22.drawSectionLabel(cv, t, innerX, 128, 'ASD-20D v0.2.4 ENGINE & AUDIO MANAGER DIAGNOSTICS');
+    var logSummary = vm.engineLogLast
+        ? truncText(vm.engineLogLast, 62)
+        : ('mix blocks: ' + (eng ? eng.mixedBlocks : 0));
     var items = [
         ['Engine socket', vm.engineConnected ? 'connected' : ('offline ' + (vm.engineError || '')), vm.engineConnected],
-        ['Backend & RT', OUTPUT_SHORT[vm.outputMode] + ' | SCHED_RR: ' + (eng && eng.realtime ? 'yes' : 'no'), !!(eng && eng.realtime)],
+        ['Backend & RT', (OUTPUT_SHORT[vm.outputMode] || OUTPUT_SHORT[0]) + ' | SCHED_RR: ' + (eng && eng.realtime ? 'yes' : 'no'), !!(eng && eng.realtime)],
         ['DSP block cost', (eng ? eng.maxBlockUs : 0) + ' us / 5333 us budget | underruns: ' + (eng ? eng.underruns : 0), true],
-        ['CarPlay mix blocks', String(eng ? eng.mixedBlocks : 0), !!(eng && eng.mixedBlocks > 0)],
+        ['Engine log', logSummary, !!(vm.engineLogLast && /opened|ready|dropped root/i.test(vm.engineLogLast))],
         ['AM route state', vm.routeState + (vm.routeWhy ? ' (' + vm.routeWhy + ')' : ''), vm.routeState === 'joined'],
         ['Active AM sources', vm.activeSources || 'unknown', false],
         ['Mute gate', vm.muteReason || 'clear (ready)', !vm.muteReason]
@@ -404,6 +407,8 @@ function renderDebugTab(cv, t, vm, actions) {
     var tileGap = 32;
     var tileY = 372;
     var startX = p.x + Math.round((p.w - (3 * tileW + 2 * tileGap)) / 2);
+    var pingActive = vm.pingCh >= 1 && vm.pingCh <= 6;
+    var pingTitle = pingActive ? ('PING: ' + (vm.pingLabel || ('CH' + vm.pingCh))) : '5.1 PING';
 
     MGU22.drawClimateChromeTile(cv, t, startX + 0 * (tileW + tileGap), tileY,
         'sync', 'REFRESH AM', '', false, t.accent,
@@ -412,8 +417,8 @@ function renderDebugTab(cv, t, vm, actions) {
         'list_devices', 'AUDIO PROBE', '', false, t.ok,
         { scale: tileScale, key: 'btn_open_probe', onClick: actions.openAndRunProbe });
     MGU22.drawClimateChromeTile(cv, t, startX + 2 * (tileW + tileGap), tileY,
-        'warning', 'RESET AUDIO', '', false, t.warn,
-        { scale: tileScale, key: 'btn_reset', onClick: actions.resetDefaults });
+        'fan_filled', pingTitle, pingActive ? 'ACTIVE' : 'FL..RR', pingActive, t.warn,
+        { scale: tileScale, key: 'btn_ping', onClick: actions.runChannelPing });
 
     MGU22.drawFooterNotice(cv, t, 'Optional: HSFZ/DoIP (169.254.x.x:6801) noted in docs/RESEARCH.md for future direct ECU polling', 'info');
 }

@@ -1,6 +1,6 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// Binary Unix-socket client for native asd20d-engine v0.2.2 (Node 8 / ES2017 compatible).
+// Binary Unix-socket client for native asd20d-engine v0.2.4 (Node 8 / ES2017 compatible).
 const net = require('net');
 
 const DEFAULT_SOCKET = '/run/asd20d/engine.sock';
@@ -50,7 +50,8 @@ function clampNum(v, lo, hi, fallback) {
 function packAsk(a) {
     var buf = Buffer.alloc(ASK_SIZE);
     var fresh = typeof a.fresh === 'number' ? (a.fresh & 3) : (a.fresh ? FRESH_BOTH : 0);
-    var outMode = (a.outputMode === 1 || a.outputMode === 2) ? a.outputMode : 0;
+    var outMode = Math.round(clampNum(a.outputMode, 0, 4, 0));
+    var pingCh = Math.round(clampNum(a.pingCh, 0, 6, 0));
 
     var pedalByte = PEDAL_UNAVAIL;
     if (typeof a.pedalPct === 'number' && isFinite(a.pedalPct) && a.pedalPct >= 0) {
@@ -100,7 +101,7 @@ function packAsk(a) {
     buf.writeUInt8(Math.round(clampNum(a.turboRightPct, 0, 150, 85)), 44);
     buf.writeUInt8(Math.round(clampNum(a.dtPedalMs, 0, 250, 0)), 45);
     buf.writeUInt8(flags2, 46);
-    buf.writeUInt8(0, 47);
+    buf.writeUInt8(pingCh, 47);
     return buf;
 }
 

@@ -292,6 +292,126 @@ function scanAlsaAndConfigs(fsMod, pjoin) {
     };
 }
 
+var ENGINE_LOG_PATH = '/run/asd20d/engine.log';
+var SMARTX_CONF_PATH = '/usr/share/alsa/alsa.conf.d/50-smartx.conf';
+var AM_BIN_FILES = [
+    '/usr/share/audiomanager/AVBSourceSinkMGU.bin',
+    '/usr/share/audiomanager/AVBConfig.bin',
+    '/usr/share/audiomanager/DOMAIN_AVB.bin',
+    '/usr/share/audiomanager/DOMAIN_MGU.bin'
+];
+var AM_BIN_RE = /MGU_GW|MULTICHANNEL|COMBINED|OAPGeneric|MediaSink|Overlay|Interrupt|MainSink|CarLife|CarPlay|CF_48|CF_24|avb_|smartx_/i;
+
+function readTail(fsMod, filePath, maxBytes) {
+    var fd;
+    try {
+        var st = fsMod.statSync(filePath);
+        if (!st || !st.size) return '';
+        var take = Math.min(st.size, maxBytes || 16384);
+        var start = st.size - take;
+        fd = fsMod.openSync(filePath, 'r');
+        var buf = Buffer.alloc(take);
+        var total = 0;
+        while (total < take) {
+            var n = fsMod.readSync(fd, buf, total, take - total, start + total);
+            if (!n || n <= 0) break;
+            total += n;
+        }
+        return buf.toString('utf8', 0, total);
+    } catch (e) {
+        return '';
+    } finally {
+        if (fd !== undefined) {
+            try { fsMod.closeSync(fd); } catch (e2) {}
+        }
+    }
+}
+
+function readEngineLogTail(fsMod, pjoin, maxLines) {
+    var fm = fsMod || fsDefault;
+    var pj = pjoin || makePathHelper('');
+    var lim = maxLines && maxLines > 0 ? maxLines : 14;
+    var raw = readTail(fm, pj(ENGINE_LOG_PATH), 16384);
+    if (!raw) return [];
+    var lines = raw.split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean);
+    if (lines.length > lim) lines = lines.slice(lines.length - lim);
+    return lines;
+}
+
+function readSmartxConf(fsMod, pjoin) {
+    var raw = safeRead(fsMod, pjoin(SMARTX_CONF_PATH), 8192);
+    if (!raw) return [];
+    var out = [];
+    var lines = raw.split(/\r?\n/);
+    for (var i = 0; i < lines.length && out.length < 40; i++) {
+        var l = lines[i].trim();
+        if (!l || l.charAt(0) === '#') continue;
+        out.push(trunc(l, 96));
+    }
+    return out;
+}
+
+function extractAsciiMatches(buf, maxHits) {
+    var hits = [];
+    var seen = {};
+    var cur = '';
+    for (var i = 0; i < buf.length && hits.length < maxHits; i++) {
+        var b = buf[i];
+        if (b >= 32 && b <= 126) {
+            cur += String.fromCharCode(b);
+            if (cur.length > 160) cur = cur.slice(cur.length - 160);
+        } else {
+            if (cur.length >= 6 && AM_BIN_RE.test(cur)) {
+                var clean = trunc(cur.trim(), 96);
+                if (clean && !seen[clean]) {
+                    seen[clean] = true;
+                    hits.push(clean);
+                }
+            }
+            cur = '';
+        }
+    }
+    if (cur.length >= 6 && hits.length < maxHits && AM_BIN_RE.test(cur)) {
+        var last = trunc(cur.trim(), 96);
+        if (last && !seen[last]) hits.push(last);
+    }
+    return hits;
+}
+
+function scanAmBinaries(fsMod, pjoin) {
+    var results = [];
+    var maxBytes = 262144;
+    for (var i = 0; i < AM_BIN_FILES.length; i++) {
+        var fp = AM_BIN_FILES[i];
+        var full = pjoin(fp);
+        var fd;
+        var hits = [];
+        try {
+            fd = fsMod.openSync(full, 'r');
+            var buf = Buffer.alloc(maxBytes);
+            var total = 0;
+            while (total < maxBytes) {
+                var n = fsMod.readSync(fd, buf, total, maxBytes - total, null);
+                if (!n || n <= 0) break;
+                total += n;
+            }
+            if (total > 0) {
+                hits = extractAsciiMatches(buf.slice(0, total), 35);
+            }
+        } catch (e) {
+            hits = [];
+        } finally {
+            if (fd !== undefined) {
+                try { fsMod.closeSync(fd); } catch (e2) {}
+            }
+        }
+        if (hits.length) {
+            results.push({ file: path.basename(fp), path: fp, hits: hits });
+        }
+    }
+    return results;
+}
+
 function formatTimeShort(iso) {
     var m = /T(\d\d:\d\d:\d\d)/.exec(String(iso || ''));
     return m ? m[1] : '';
@@ -342,6 +462,9 @@ function runAudioProbe(opts) {
     var shm = scanShm(fsMod, pjoin);
     var daemons = scanDaemons(fsMod, pjoin);
     var alsa = scanAlsaAndConfigs(fsMod, pjoin);
+    var engineLog = readEngineLogTail(fsMod, pjoin, 14);
+    var smartxConf = readSmartxConf(fsMod, pjoin);
+    var amBinaries = scanAmBinaries(fsMod, pjoin);
 
     var amPromise;
     if (route && typeof route.inspectAll === 'function') {
@@ -376,6 +499,9 @@ function runAudioProbe(opts) {
             endpoints: shm.endpoints,
             daemons: daemons,
             alsa: alsa,
+            engineLog: engineLog,
+            smartxConf: smartxConf,
+            amBinaries: amBinaries,
             am: am,
             savedPath: ''
         };
@@ -568,8 +694,78 @@ function buildProbePages(report, rowsPerPage) {
         });
     }
 
+    // Section: ENGINE LOG (right after SUMMARY so ALSA/GID diagnostics are Page 2!)
+    var engineLogRows = [];
+    var elog = Array.isArray(r.engineLog) ? r.engineLog : [];
+    for (var li = 0; li < elog.length; li++) {
+        var line = String(elog[li] || '');
+        var isErr = /fail|err|denied|invalid|unavailable/i.test(line);
+        var isOk = /opened|ready|dropped root/i.test(line);
+        engineLogRows.push({
+            section: 'ENGINE LOG',
+            tag: isErr ? 'LOG ERR' : (isOk ? 'LOG OK' : 'LOG'),
+            text: trunc(line, 94),
+            status: isErr ? 'warn' : (isOk ? 'ok' : 'accent')
+        });
+    }
+    if (!engineLogRows.length) {
+        engineLogRows.push({
+            section: 'ENGINE LOG',
+            tag: 'EMPTY',
+            text: 'No lines readable in /run/asd20d/engine.log',
+            status: 'warn'
+        });
+    }
+
+    // Section: SMARTX CONF (/usr/share/alsa/alsa.conf.d/50-smartx.conf)
+    var smartxConfRows = [];
+    var sconf = Array.isArray(r.smartxConf) ? r.smartxConf : [];
+    for (var sci = 0; sci < sconf.length; sci++) {
+        smartxConfRows.push({
+            section: 'SMARTX CONF',
+            tag: 'L' + (sci + 1),
+            text: trunc(sconf[sci], 94),
+            status: /pcm|type|smartx|avb|rate|chan/i.test(sconf[sci]) ? 'accent' : 'dim'
+        });
+    }
+    if (!smartxConfRows.length) {
+        smartxConfRows.push({
+            section: 'SMARTX CONF',
+            tag: 'EMPTY',
+            text: '50-smartx.conf empty or unreadable',
+            status: 'warn'
+        });
+    }
+
+    // Section: AM BIN CFG (/usr/share/audiomanager/*.bin)
+    var amBinRows = [];
+    var amb = Array.isArray(r.amBinaries) ? r.amBinaries : [];
+    for (var abi = 0; abi < amb.length; abi++) {
+        var entry = amb[abi];
+        var hits = Array.isArray(entry.hits) ? entry.hits : [];
+        for (var hj = 0; hj < hits.length; hj++) {
+            amBinRows.push({
+                section: 'AM BIN CFG',
+                tag: hj === 0 ? trunc(entry.file, 16) : '...',
+                text: hits[hj],
+                status: /MGU_GW|MULTICHANNEL|COMBINED|OAPGeneric/i.test(hits[hj]) ? 'ok' : 'accent'
+            });
+        }
+    }
+    if (!amBinRows.length) {
+        amBinRows.push({
+            section: 'AM BIN CFG',
+            tag: 'EMPTY',
+            text: 'No matching routing strings found in /usr/share/audiomanager/*.bin',
+            status: 'warn'
+        });
+    }
+
     var sectionBuckets = [
         { name: 'SUMMARY', rows: summaryRows },
+        { name: 'ENGINE LOG', rows: engineLogRows },
+        { name: 'SMARTX CONF', rows: smartxConfRows },
+        { name: 'AM BIN CFG', rows: amBinRows },
         { name: 'AVB / SHM', rows: shmRows },
         { name: 'AM ROUTES', rows: amRows },
         { name: 'ALSA / CFG', rows: cfgRows }
@@ -609,6 +805,7 @@ function buildProbePages(report, rowsPerPage) {
 module.exports = {
     runAudioProbe: runAudioProbe,
     buildProbePages: buildProbePages,
+    readEngineLogTail: readEngineLogTail,
     trunc: trunc,
     REPORT_FILE: REPORT_FILE,
     CONFIG_DIRS: CONFIG_DIRS

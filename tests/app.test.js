@@ -21,7 +21,7 @@ const APP_DIR = path.join(ROOT, 'apps', 'asd20d');
 
 const client = require(path.join(APP_DIR, 'client.js'));
 const bus = require(path.join(APP_DIR, 'signals_bus.js'));
-const { OverlayRoute, OVERLAY_SOURCE_ID, STEREO_SOURCE_ID, FRONT_SINK_ID, isPromptSourceName } = require(path.join(APP_DIR, 'route.js'));
+const { OverlayRoute, OVERLAY_SOURCE_ID, MEDIA_51_SOURCE_ID, STEREO_SOURCE_ID, FRONT_SINK_ID, MAIN_SINK_ID, isPromptSourceName } = require(path.join(APP_DIR, 'route.js'));
 const audioProbe = require(path.join(APP_DIR, 'audio_probe.js'));
 const { createController } = require(path.join(APP_DIR, 'main.js'));
 const uiMgu22 = require(path.join(APP_DIR, 'ui_mgu22.js'));
@@ -44,19 +44,19 @@ function makeMockSignals(handlers) {
     };
 }
 
-test('client.js v0.2.0 packAsk and parseSay 48B/32B framing', () => {
+test('client.js v0.2.4 packAsk and parseSay 48B/32B framing + pingCh', () => {
     const buf = client.packAsk({
         rpm: 3150, torqueNm: 380, maxTorqueNm: 400, speedKmh: 92, dtS: 0.05,
-        on: true, fresh: client.FRESH_TORQUE, preset: 2, outputMode: 2, volume: 75,
+        on: true, fresh: client.FRESH_TORQUE, preset: 2, outputMode: 3, volume: 75,
         humpPct: 120, highPct: 90, highAttackMs: 320, highReleaseMs: 50, dtTorqueS: 0.032,
         pedalPct: 86, boostBar: 1.84, gear: 3, driveMode: 2, engineRun: 3,
         spatialRearPct: 110, rearDoorPct: 55, turboRightPct: 95, dtPedalMs: 25,
-        pedalFresh: true, boostFresh: true, logic7: true, autoDriveMode: true
+        pedalFresh: true, boostFresh: true, logic7: true, autoDriveMode: true, pingCh: 4
     });
     assert.equal(buf.length, client.ASK_SIZE);
     assert.equal(buf.readUInt32LE(0), client.ASK_MAGIC);
     assert.equal(buf.readUInt8(25), client.FRESH_TORQUE);
-    assert.equal(buf.readUInt8(27), 2);
+    assert.equal(buf.readUInt8(27), 3);
     assert.ok(Math.abs(buf.readFloatLE(33) - 0.032) < 1e-5);
     assert.equal(buf.readUInt8(37), 86);
     assert.equal(buf.readUInt8(38), 92); // 1.84 / 0.02
@@ -68,6 +68,7 @@ test('client.js v0.2.0 packAsk and parseSay 48B/32B framing', () => {
     assert.equal(buf.readUInt8(44), 95);
     assert.equal(buf.readUInt8(45), 25);
     assert.equal(buf.readUInt8(46), 1 | 2 | 4 | 8);
+    assert.equal(buf.readUInt8(47), 4); // LFE pingCh
 
     const sayBuf = Buffer.alloc(client.SAY_SIZE);
     sayBuf.writeUInt32LE(client.SAY_MAGIC, 0);
@@ -136,37 +137,47 @@ test('signals_bus.js exact BMW SOME/IP decoders and PedalGuard', () => {
     assert.ok(last !== null && last >= 40);
 });
 
-test('route.js overlay, stereo busy-sink refusal, prompt detection, never sets volume', async () => {
+test('route.js overlay, OAPGenericMedia 5.1 busy-sink refusal, MainSink fallback, prompt detection, never sets volume', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'asd20d_route_'));
     try {
         const signals = makeMockSignals({
             getListMainSources: () => ({ listMainSources: [
                 { sourceID: 100, name: 'CarPlayMedia' },
                 { sourceID: 500, name: 'PDC_Gong' },
-                { sourceID: OVERLAY_SOURCE_ID, name: 'OAPGenericOverlay' }
+                { sourceID: OVERLAY_SOURCE_ID, name: 'OAPGenericOverlay' },
+                { sourceID: MEDIA_51_SOURCE_ID, name: 'OAPGenericMedia' }
             ]}),
             getListMainConnections: () => ({ listMainConnections: [
                 { mainConnectionID: 9, sourceID: 100, sinkID: FRONT_SINK_ID, connectionState: 2 },
                 { mainConnectionID: 10, sourceID: 500, sinkID: FRONT_SINK_ID, connectionState: 2 }
             ]}),
-            connect: (args) => ({ amError: 0, mainConnectionID: args.sourceID === OVERLAY_SOURCE_ID ? 77 : 78 }),
+            connect: (args) => {
+                // Simulate MediaSink_Front refusing overlay, succeeding on MainSink (1)
+                if (args.sinkID === FRONT_SINK_ID) return { amError: 1, mainConnectionID: 0 };
+                return { amError: 0, mainConnectionID: args.sourceID === OVERLAY_SOURCE_ID ? 77 : 78 };
+            },
             disconnect: () => ({ amError: 0 })
         });
         const route = new OverlayRoute({ signals, dataDir: tmpDir });
 
-        // Stereo (CarLifeMedia 287) MUST refuse when MediaSink_Front is busy
-        const okSt = await route.connect(STEREO_SOURCE_ID);
+        assert.equal(STEREO_SOURCE_ID, MEDIA_51_SOURCE_ID);
+        assert.equal(MEDIA_51_SOURCE_ID, 1046);
+        assert.equal(MAIN_SINK_ID, 1);
+
+        // OAPGenericMedia (1046) MUST refuse when MediaSink_Front is busy
+        const okSt = await route.connect(MEDIA_51_SOURCE_ID);
         assert.equal(okSt, false);
         assert.equal(route.state, 'refused');
         assert.equal(route.activePrompt, 'PDC_Gong');
         assert.equal(isPromptSourceName('PDC_Gong'), true);
         assert.equal(isPromptSourceName('CarPlayMedia'), false);
 
-        // Overlay (1048) connects cleanly and never touches volume
+        // Overlay (1048) retries MainSink (1) when MediaSink_Front refuses, and never touches volume
         route.state = 'idle';
         const okOv = await route.connect(OVERLAY_SOURCE_ID);
         assert.equal(okOv, true);
         assert.equal(route.ownedId, 77);
+        assert.ok(route.why.includes('sink=1'));
         await route.disconnect();
         assert.equal(route.ownedId, 0);
 
@@ -197,9 +208,11 @@ function makeMockProbeRoot(baseDir) {
     wr('usr/lib/libasound.so.2', 'so');
     wr('usr/lib/alsa-lib/libasound_module_pcm_smartx.so', 'so');
     wr('usr/share/audiomanager/custom.xml', '<am/>');
+    wr('usr/share/audiomanager/AVBSourceSinkMGU.bin', Buffer.from('\x00MGU_GW_5_SINK_CF_48_MULTICHANNEL\x00OAPGenericMedia\x00'));
     wr('etc/mediaconfig/audio.cfg', 'cfg');
     wr('etc/alsa/conf.d/50-smartx.conf', 'pcm');
-    wr('usr/share/alsa/alsa.conf.d/99-mgu.conf', 'pcm');
+    wr('usr/share/alsa/alsa.conf.d/50-smartx.conf', 'pcm.smartx {\n type smartx\n}\n');
+    wr('run/asd20d/engine.log', 'asd20d-engine: dropped root: uid=65534 gid=917\nasd20d-engine: ready: 0.2.4\n');
     wr('proc/100/comm', 'AudioManager\n');
     wr('proc/101/comm', 'avb_streamhandl\n');
     wr('proc/102/comm', 'AlsaRoutingAdap\n');
@@ -208,7 +221,7 @@ function makeMockProbeRoot(baseDir) {
     wr('proc/asound/card0/pcm0p/sub0/hw_params', 'access: RW_INTERLEAVED\nformat: S16_LE\nchannels: 8\nrate: 48000 (48000/1)\n');
 }
 
-test('audio_probe.js read-only scan, 5.1/AVB detection, pagination, and JSON export', async () => {
+test('audio_probe.js read-only scan, 5.1/AVB detection, engine.log/smartx/AM bin, pagination, and JSON export', async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'asd20d_probe_root_'));
     const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'asd20d_probe_data_'));
     try {
@@ -219,11 +232,11 @@ test('audio_probe.js read-only scan, 5.1/AVB detection, pagination, and JSON exp
             ]}),
             getListMainSources: () => ({ listMainSources: [
                 { sourceID: OVERLAY_SOURCE_ID, name: 'OAPGenericOverlay', availability: 1 },
-                { sourceID: 1046, name: 'OAPGenericMedia', availability: 1 },
-                { sourceID: STEREO_SOURCE_ID, name: 'CarLifeMedia', availability: 1 }
+                { sourceID: MEDIA_51_SOURCE_ID, name: 'OAPGenericMedia', availability: 1 },
+                { sourceID: 287, name: 'CarLifeMedia', availability: 1 }
             ]}),
             getListMainConnections: () => ({ listMainConnections: [
-                { mainConnectionID: 7, sourceID: STEREO_SOURCE_ID, sinkID: FRONT_SINK_ID, connectionState: 2 }
+                { mainConnectionID: 7, sourceID: 287, sinkID: FRONT_SINK_ID, connectionState: 2 }
             ]})
         });
         const route = new OverlayRoute({ signals, dataDir: tmpData });
@@ -242,6 +255,9 @@ test('audio_probe.js read-only scan, 5.1/AVB detection, pagination, and JSON exp
         assert.equal(report.hasCarLife, true);
         assert.equal(report.avbCount, 2);
         assert.equal(report.smartxCount, 15);
+        assert.ok(report.engineLog.some((l) => l.includes('dropped root')));
+        assert.ok(report.smartxConf.some((l) => l.includes('pcm.smartx')));
+        assert.ok(report.amBinaries.length === 1 && report.amBinaries[0].hits.some((h) => h.includes('MGU_GW_5_SINK')));
         assert.ok(report.daemons.includes('AudioManager'));
         assert.ok(report.daemons.includes('avb_streamhandl'));
         assert.equal(report.alsa.alsaLib, true);
@@ -260,11 +276,14 @@ test('audio_probe.js read-only scan, 5.1/AVB detection, pagination, and JSON exp
         const saved = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
         assert.equal(saved.hasCombined8ch, true);
 
-        // Pagination check
+        // Pagination check (7 sections, ENGINE LOG right on Page 2)
         const built = audioProbe.buildProbePages(report, uiMgu22.PROBE_ROWS_PER_PAGE);
-        assert.ok(built.pages.length >= 5, `expected >= 5 pages, got ${built.pages.length}`);
-        assert.equal(built.sections.length, 4);
+        assert.ok(built.pages.length >= 8, `expected >= 8 pages, got ${built.pages.length}`);
+        assert.equal(built.sections.length, 7);
         assert.equal(built.pages[0].section, 'SUMMARY');
+        assert.equal(built.pages[1].section, 'ENGINE LOG');
+        assert.equal(built.sections[2].name, 'SMARTX CONF');
+        assert.equal(built.sections[3].name, 'AM BIN CFG');
         assert.equal(built.pages[0].rows.length, 7);
         for (const pg of built.pages) {
             assert.ok(pg.rows.length <= uiMgu22.PROBE_ROWS_PER_PAGE);
@@ -279,6 +298,7 @@ test('audio_probe.js read-only scan, 5.1/AVB detection, pagination, and JSON exp
 test('main.js controller sticky-zero FES guard, drive mode theme, mute, and actions', async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'asd20d_ctrl_root_'));
     const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'asd20d_ctrl_data_'));
+    let ctrl = null;
     try {
         makeMockProbeRoot(tmpRoot);
         const store = {
@@ -301,7 +321,7 @@ test('main.js controller sticky-zero FES guard, drive mode theme, mute, and acti
             inspect: async () => ({ sources: [], connections: [], activeNames: [] }),
             inspectAll: async () => ({ available: true, sinks: [{ sinkID: FRONT_SINK_ID, name: 'MediaSink_Front', volume: 40, availability: 1 }], sources: [{ sourceID: OVERLAY_SOURCE_ID, name: 'OAPGenericOverlay', availability: 1 }], connections: [], errors: [] })
         };
-        const ctrl = createController(
+        ctrl = createController(
             { ui: { onClick() {}, image() { return Promise.resolve(); } }, settings, log: { info() {}, warn() {} }, signals, dataDir: tmpData, canvas: () => new Recorder(1600, 520) },
             { engine: fakeEngine, route: fakeRoute, probeOpts: { root: tmpRoot } }
         );
@@ -341,10 +361,18 @@ test('main.js controller sticky-zero FES guard, drive mode theme, mute, and acti
         ctrl.actions.prevProbePage();
         assert.equal(ctrl.buildViewModel().probePageIdx, 0);
         ctrl.actions.nextProbeSection();
-        assert.equal(ctrl.buildViewModel().probePages[ctrl.buildViewModel().probePageIdx].section, 'AVB / SHM');
+        assert.equal(ctrl.buildViewModel().probePages[ctrl.buildViewModel().probePageIdx].section, 'ENGINE LOG');
 
-        await ctrl.stop();
+        // 5.1 channel ping forces on=true and pingCh=1 even in reverse/RPM=0, toggling off clears it
+        ctrl.actions.runChannelPing();
+        assert.equal(ctrl.getState().pingCh, 1);
+        const pingAsk = ctrl.buildAsk(0, 0.05, 0, 0, 0);
+        assert.equal(pingAsk.on, true);
+        assert.equal(pingAsk.pingCh, 1);
+        ctrl.actions.runChannelPing();
+        assert.equal(ctrl.getState().pingCh, 0);
     } finally {
+        if (ctrl) await ctrl.stop();
         fs.rmSync(tmpRoot, { recursive: true, force: true });
         fs.rmSync(tmpData, { recursive: true, force: true });
     }
@@ -400,15 +428,16 @@ test('ui_mgu22.js renders all 5 tabs on both GPU Recorder (OP.GLYPHS, zero M.IMA
     };
     const noop = () => {};
     const actions = {
-        setPage: noop, toggleSound: noop, cyclePreset: noop, runDemo: noop, cycleOutput: noop,
+        setPage: noop, toggleSound: noop, cyclePreset: noop, runDemo: noop, runChannelPing: noop, cycleOutput: noop,
         toggleVolEdit: noop, exitVolEdit: noop, stepVolume: noop, stepHump: noop, stepHigh: noop,
         stepRearDoor: noop, stepTurbo: noop, toggleLogic7: noop, toggleAutoMode: noop,
         cycleBloom: noop, cycleCut: noop, refreshRoute: noop, resetDefaults: noop,
         runAudioProbe: noop, openAndRunProbe: noop, prevProbePage: noop, nextProbePage: noop, nextProbeSection: noop
     };
+    assert.equal(uiMgu22.OUTPUT_SHORT.length, 5);
 
     for (let page = 0; page < 5; page++) {
-        const vm = Object.assign({}, baseVm, { page });
+        const vm = Object.assign({}, baseVm, { page, engineLogLast: 'asd20d-engine: PCM opened ch=8 rate=48000', pingCh: page === 3 ? 4 : 0, pingLabel: 'LFE' });
         // GPU Recorder path
         const rec = new Recorder(1600, 520);
         uiMgu22.render(rec, null, vm, actions);
@@ -453,14 +482,14 @@ test('ui_mgu22.js renders all 5 tabs on both GPU Recorder (OP.GLYPHS, zero M.IMA
     }
 });
 
-test('mgu-repo.json v0.2.3 schema: 1 integrity, on-car oap-sdk build, and renderd tools', () => {
+test('mgu-repo.json v0.2.4 schema: 1 integrity, on-car oap-sdk build, and renderd tools', () => {
     const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
     assert.equal(repo.schema, 1);
     const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
     const appComp = repo.components.find((c) => c.id === 'asd20d');
     assert.ok(engineComp && appComp);
     assert.equal(appComp.requires['mgu-deploy'], '0.6.1');
-    assert.equal(appComp.requires['asd20d-engine'], '0.2.3');
+    assert.equal(appComp.requires['asd20d-engine'], '0.2.4');
     assert.equal(appComp.requires['idrive7-renderd'], '2.1.19');
     assert.equal(appComp.requires['mgu-inputgate'], '1.1.0');
     assert.equal(appComp.build.python, 'kit/tools/build.py');

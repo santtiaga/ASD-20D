@@ -1,9 +1,11 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// GENIVI AudioManager router supporting:
-//   - mode 0 (smartx_overlay): OAPGenericOverlay (1048) -> MediaSink_Front (1024)
-//   - mode 2 (smartx_stereo):  CarLifeMedia (287) -> MediaSink_Front (1024),
+// GENIVI AudioManager router supporting real G31 LCI A_AVAILABLE sources:
+//   - mode 0 (smartx_overlay): OAPGenericOverlay (1048) -> MediaSink_Front (1024) / MainSink (1)
+//   - mode 2 (smartx_51):      OAPGenericMedia (1046)   -> MediaSink_Front (1024) / MainSink (1),
 //       ONLY when MediaSink_Front has no other active entertainment source.
+//   - interrupt helper:        OAPGenericInterrupt (1047)
+//   - mode 4 (smartx_navi):    Navigation (275)         -> MediaSink_Front (1024) / MainSink (1)
 // Also inspects active sources to detect PDC/chime/nav/voice/phone prompts.
 // Safety rules:
 //   - Never sets or alters system volume.
@@ -13,9 +15,13 @@ const fs = require('fs');
 const path = require('path');
 
 const AM_IFACE = 'org.genivi.am.commandinterface.CommandControl';
-const OVERLAY_SOURCE_ID = 1048;
-const STEREO_SOURCE_ID = 287;
-const FRONT_SINK_ID = 1024;
+const OVERLAY_SOURCE_ID = 1048;   // OAPGenericOverlay
+const MEDIA_51_SOURCE_ID = 1046;  // OAPGenericMedia
+const INTERRUPT_SOURCE_ID = 1047; // OAPGenericInterrupt
+const NAVI_SOURCE_ID = 275;       // Navigation
+const STEREO_SOURCE_ID = MEDIA_51_SOURCE_ID;
+const FRONT_SINK_ID = 1024;       // MediaSink_Front
+const MAIN_SINK_ID = 1;           // MainSink
 const CALL_TIMEOUT_MS = 3500;
 const ERR_OK = 0;
 
@@ -86,14 +92,14 @@ OverlayRoute.prototype._loadNote = function () {
     }
 };
 
-OverlayRoute.prototype._saveNote = function (id, sourceId) {
+OverlayRoute.prototype._saveNote = function (id, sourceId, sinkId) {
     if (!this.notePath) return;
     try {
         if (id > 0) {
             fs.writeFileSync(this.notePath, JSON.stringify({
                 mainConnectionID: id,
                 source: sourceId || OVERLAY_SOURCE_ID,
-                sink: FRONT_SINK_ID
+                sink: sinkId || FRONT_SINK_ID
             }));
         } else if (fs.existsSync(this.notePath)) {
             fs.unlinkSync(this.notePath);
@@ -153,7 +159,8 @@ OverlayRoute.prototype.inspect = function () {
             active.push(nm);
             var cid = connIdOf(c);
             var isOurs = (self.ownedId > 0 && cid === self.ownedId) ||
-                         (c.sourceID === OVERLAY_SOURCE_ID || (self.ownedSource === STEREO_SOURCE_ID && c.sourceID === STEREO_SOURCE_ID));
+                         (c.sourceID === OVERLAY_SOURCE_ID) ||
+                         (self.ownedSource > 0 && c.sourceID === self.ownedSource);
             if (!isOurs) {
                 if (c.sinkID === FRONT_SINK_ID || c.sinkID === undefined) {
                     frontBusy.push(nm);
@@ -265,7 +272,10 @@ OverlayRoute.prototype.inspectAll = function () {
 
 OverlayRoute.prototype.connect = function (sourceId) {
     var self = this;
-    var targetSrc = sourceId === STEREO_SOURCE_ID ? STEREO_SOURCE_ID : OVERLAY_SOURCE_ID;
+    var targetSrc = OVERLAY_SOURCE_ID;
+    if (sourceId === MEDIA_51_SOURCE_ID || sourceId === INTERRUPT_SOURCE_ID || sourceId === NAVI_SOURCE_ID) {
+        targetSrc = sourceId;
+    }
     if (this.ownedId > 0 && this.ownedSource === targetSrc) return Promise.resolve(true);
     if (this.busy) return Promise.resolve(false);
     this.busy = true;
@@ -277,14 +287,25 @@ OverlayRoute.prototype.connect = function (sourceId) {
         prep = this.disconnect();
     }
 
+    function tryConnectSink(p, sinkId) {
+        return self.signals.call(p, 'connect', {
+            sourceID: targetSrc,
+            sinkID: sinkId
+        }, CALL_TIMEOUT_MS).then(function (reply) {
+            var code = errorCodeOf(reply);
+            var cid = connIdOf(reply);
+            return { ok: code === ERR_OK && cid > 0, code: code, cid: cid, sinkId: sinkId, reply: reply };
+        });
+    }
+
     return prep.then(function () {
-        if (targetSrc === STEREO_SOURCE_ID) {
+        if (targetSrc === MEDIA_51_SOURCE_ID) {
             return self.inspect().then(function (info) {
                 if (info.frontBusy && info.frontBusy.length > 0) {
                     self.busy = false;
                     self.state = 'refused';
                     self.why = 'MediaSink_Front busy (' + info.frontBusy.join(', ') + ')';
-                    self.log.warn('stereo route skipped: ' + self.why);
+                    self.log.warn('5.1 route skipped: ' + self.why);
                     return null;
                 }
                 return self._ensureProxy();
@@ -295,33 +316,32 @@ OverlayRoute.prototype.connect = function (sourceId) {
         return self._ensureProxy();
     }).then(function (p) {
         if (!p) return null;
-        return self.signals.call(p, 'connect', {
-            sourceID: targetSrc,
-            sinkID: FRONT_SINK_ID
-        }, CALL_TIMEOUT_MS);
-    }).then(function (reply) {
+        return tryConnectSink(p, FRONT_SINK_ID).then(function (first) {
+            if (first.ok) return first;
+            return tryConnectSink(p, MAIN_SINK_ID).then(function (second) {
+                if (second.ok) return second;
+                second.firstCode = first.code;
+                return second;
+            }, function () {
+                return first;
+            });
+        });
+    }).then(function (res) {
         self.busy = false;
-        if (!reply) return false;
-        var code = errorCodeOf(reply);
-        if (code !== ERR_OK) {
+        if (!res) return false;
+        if (!res.ok) {
             self.state = 'refused';
-            self.why = 'AudioManager error ' + code + ' (try CarPlay Mix fallback)';
+            self.why = 'AM src=' + targetSrc + ' err=' + res.code + (res.firstCode !== undefined ? (' (front err=' + res.firstCode + ')') : '');
             self.log.warn('route connect refused: ' + self.why);
             return false;
         }
-        var cid = connIdOf(reply);
-        if (cid > 0) {
-            self.ownedId = cid;
-            self.ownedSource = targetSrc;
-            self._saveNote(cid, targetSrc);
-            self.state = 'joined';
-            self.why = '';
-            self.log.info('route connected src=' + targetSrc + ' id=' + cid);
-            return true;
-        }
-        self.state = 'refused';
-        self.why = 'AudioManager returned no connectionID';
-        return false;
+        self.ownedId = res.cid;
+        self.ownedSource = targetSrc;
+        self._saveNote(res.cid, targetSrc, res.sinkId);
+        self.state = 'joined';
+        self.why = 'src=' + targetSrc + ' sink=' + res.sinkId + ' cid=' + res.cid;
+        self.log.info('route connected ' + self.why);
+        return true;
     }, function (err) {
         self.busy = false;
         self.state = 'unavailable';
@@ -358,7 +378,11 @@ module.exports = {
     OverlayRoute: OverlayRoute,
     AM_IFACE: AM_IFACE,
     OVERLAY_SOURCE_ID: OVERLAY_SOURCE_ID,
+    MEDIA_51_SOURCE_ID: MEDIA_51_SOURCE_ID,
+    INTERRUPT_SOURCE_ID: INTERRUPT_SOURCE_ID,
+    NAVI_SOURCE_ID: NAVI_SOURCE_ID,
     STEREO_SOURCE_ID: STEREO_SOURCE_ID,
     FRONT_SINK_ID: FRONT_SINK_ID,
+    MAIN_SINK_ID: MAIN_SINK_ID,
     isPromptSourceName: isPromptSourceName
 };

@@ -20,7 +20,7 @@
       ],
       "requires": {
         "mgu-deploy": "0.6.1",
-        "asd20d-engine": "0.2.3",
+        "asd20d-engine": "0.2.4",
         "idrive7-renderd": "2.1.19",
         "mgu-inputgate": "1.1.0"
       },

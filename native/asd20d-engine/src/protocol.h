@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-#define ASD20D_VERSION "0.2.3"
+#define ASD20D_VERSION "0.2.4"
 #define ASD20D_SOCKET_PATH "/run/asd20d/engine.sock"
 #define ASD20D_CARPLAY_MIX_SOCK "/run/mgu-equalizer-dsp/mix.sock"
 
@@ -22,7 +22,10 @@
 enum AsdOutputMode {
     ASD_OUT_SMARTX_OVERLAY = 0, /* 24 kHz mono overlay (pre-matrix mono-safe) */
     ASD_OUT_CARPLAY_MIX    = 1, /* 48 kHz stereo via mgu-equalizer-dsp mix.sock */
-    ASD_OUT_SMARTX_STEREO  = 2  /* 48 kHz stereo CarLifeMedia (Logic 7 matrix) */
+    ASD_OUT_SMARTX_51      = 2, /* 48 kHz 8ch/6ch/2ch COMBINED_STEREO_MULTICHANNEL */
+    ASD_OUT_AVB_GW5_51     = 3, /* 48 kHz 6ch MGU_GW_5_SINK_CF_48_MULTICHANNEL */
+    ASD_OUT_SMARTX_NAVI    = 4, /* 24 kHz mono Nuance_Navi_physical_Source */
+    ASD_OUT_SMARTX_STEREO  = ASD_OUT_SMARTX_51
 };
 
 enum AsdState {
@@ -98,7 +101,7 @@ typedef struct AsdAsk {
     uint8_t  turbo_right_pct;  /* 44: 0..150 right tweeter turbo/intake level */
     uint8_t  dt_pedal_ms;      /* 45: 5..250 ms since prev pedal sample (0=not fresh) */
     uint8_t  flags2;           /* 46: ASD_FLAG2_* bitmask */
-    uint8_t  pad;              /* 47: reserved */
+    uint8_t  ping_ch;          /* 47: 0=DSP, 1=FL, 2=FR, 3=FC, 4=LFE, 5=RL, 6=RR */
 } AsdAsk;
 
 typedef struct AsdSay {

@@ -40,15 +40,20 @@
 
 #define DEFAULT_OVERLAY_PCM   "plug:smartx:Media_Overlay_Converter_Source_CF_24_MONO"
 #define DEFAULT_OVERLAY_LOCK  "/run/smartx/smartx_Media_Overlay_Converter_Source_CF_24_MONO_p.lock"
-#define DEFAULT_STEREO_PCM    "plug:smartx:CarLifeMedia_CF_48_STEREO"
-#define DEFAULT_STEREO_LOCK   "/run/smartx/smartx_CarLifeMedia_CF_48_STEREO_p.lock"
+#define DEFAULT_51_PCM        "plug:smartx:MediaSink_AudioOut_Front_CF_48_COMBINED_STEREO_MULTICHANNEL"
+#define DEFAULT_AVB_GW5_PCM   "plug:smartx:MGU_GW_5_SINK_CF_48_MULTICHANNEL"
+#define DEFAULT_NAVI_PCM      "plug:smartx:Nuance_Navi_physical_Source_CF_24_MONO"
+#define DEFAULT_STEREO_PCM    DEFAULT_51_PCM
+#define DEFAULT_STEREO_LOCK   "/run/smartx/smartx_MediaSink_AudioOut_Front_CF_48_COMBINED_STEREO_MULTICHANNEL_p.lock"
 #define MAX_GAIN_CAP          0.70f
 #define BUFFER_US             21333u /* 512 frames @ 24 kHz or 1024 frames @ 48 kHz */
 
 typedef void snd_pcm_t;
 typedef struct {
     int (*open)(snd_pcm_t **, const char *, int, int);
+    int (*format_value)(const char *);
     int (*set_params)(snd_pcm_t *, int, int, unsigned, unsigned, int, unsigned);
+    int (*prepare)(snd_pcm_t *);
     long (*writei)(snd_pcm_t *, const void *, unsigned long);
     long (*avail_update)(snd_pcm_t *);
     int (*recover)(snd_pcm_t *, int, int);
@@ -73,6 +78,8 @@ static AsdAsk   g_ask;
 static uint32_t g_ask_flags = 0; /* bit0=params, bit1=RPM, bit2=torque, bit3=pedal, bit4=boost */
 static snd_pcm_t *g_active_pcm = NULL;
 static uint8_t  g_active_pcm_mode = ASD_OUT_SMARTX_OVERLAY;
+static unsigned g_active_pcm_channels = 1u;
+static unsigned g_active_pcm_rate = ASD20D_OVERLAY_RATE;
 static snd_pcm_t *g_done_pcm = NULL;
 static int      g_done_failed = 0;
 static int      g_stop_req = 0;
@@ -82,6 +89,8 @@ static struct {
     int        busy;
     snd_pcm_t *got;
     uint8_t    mode;
+    unsigned   channels;
+    unsigned   rate;
     int        err;
     double     next_try_s;
 } g_open;
@@ -143,6 +152,14 @@ static int load_alsa(void) {
         memcpy(&g_alsa.field, &fp, sizeof(fp)); \
     } while (0)
     LOAD(open, "snd_pcm_open");
+    {
+        void *fp = dlsym(h, "snd_pcm_format_value");
+        if (fp) memcpy(&g_alsa.format_value, &fp, sizeof(fp));
+        else g_alsa.format_value = NULL;
+        fp = dlsym(h, "snd_pcm_prepare");
+        if (fp) memcpy(&g_alsa.prepare, &fp, sizeof(fp));
+        else g_alsa.prepare = NULL;
+    }
     LOAD(set_params, "snd_pcm_set_params");
     LOAD(writei, "snd_pcm_writei");
     LOAD(avail_update, "snd_pcm_avail_update");
@@ -214,60 +231,188 @@ static void update_meters(const AsdDsp *dsp, uint32_t block_us) {
     if (block_us > mx) __atomic_store_n(&g_stat.max_block_us, block_us, __ATOMIC_RELAXED);
 }
 
+typedef struct {
+    const char *pcm;
+    const char *lock;
+    unsigned    channels;
+    unsigned    rate;
+} PcmCandidate;
+
+static void log_pcm_err(const char *stage, const char *dev, unsigned ch, unsigned rate,
+                        unsigned buf_us, int soft_res, int err) {
+    char buf[320];
+    snprintf(buf, sizeof(buf), "%s dev=%s ch=%u rate=%u buf=%u soft=%d err=%d (%s)",
+             stage, dev, ch, rate, buf_us, soft_res, err,
+             g_alsa.strerror ? g_alsa.strerror(err) : "?");
+    log_msg("ALSA", buf);
+}
+
 static void *opener_thread(void *arg) {
     uint8_t target_mode = (uint8_t)(uintptr_t)arg;
-    const char *pcm_name = (target_mode == ASD_OUT_SMARTX_STEREO) ? g_stereo_pcm : g_overlay_pcm;
-    const char *pcm_lock = (target_mode == ASD_OUT_SMARTX_STEREO) ? g_stereo_lock : g_overlay_lock;
-    unsigned channels = (target_mode == ASD_OUT_SMARTX_STEREO) ? 2u : 1u;
-    unsigned rate = (target_mode == ASD_OUT_SMARTX_STEREO) ? ASD20D_INTERNAL_RATE : ASD20D_OVERLAY_RATE;
+    PcmCandidate cands[10];
+    int nc = 0;
 
-    snd_pcm_t *pcm = NULL;
-    struct stat st_before, st_after;
-    int had_lock = (syscall(SYS_stat, pcm_lock, &st_before) == 0);
-    int err = g_alsa.open(&pcm, pcm_name, 0 /* PLAYBACK */, 1 /* NONBLOCK */);
-    if (!err && pcm) {
-        /* 2 = SND_PCM_FORMAT_S16_LE, 3 = SND_PCM_ACCESS_RW_INTERLEAVED */
-        err = g_alsa.set_params(pcm, 2, 3, channels, rate, 1, BUFFER_US);
-        if (err) {
-            err = g_alsa.set_params(pcm, 2, 3, channels, rate, 1, BUFFER_US * 2u);
-        }
-        if (err) {
-            g_alsa.close(pcm);
-            pcm = NULL;
-        }
+    if (target_mode == ASD_OUT_SMARTX_51) {
+        cands[nc++] = (PcmCandidate){ DEFAULT_51_PCM, DEFAULT_STEREO_LOCK, 8u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ DEFAULT_51_PCM, DEFAULT_STEREO_LOCK, 6u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ DEFAULT_51_PCM, DEFAULT_STEREO_LOCK, 2u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ "smartx:MediaSink_AudioOut_Front_CF_48_COMBINED_STEREO_MULTICHANNEL", DEFAULT_STEREO_LOCK, 8u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ "smartx:MediaSink_AudioOut_Front_CF_48_COMBINED_STEREO_MULTICHANNEL", DEFAULT_STEREO_LOCK, 6u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ "smartx:MediaSink_AudioOut_Front_CF_48_COMBINED_STEREO_MULTICHANNEL", DEFAULT_STEREO_LOCK, 2u, ASD20D_INTERNAL_RATE };
+    } else if (target_mode == ASD_OUT_AVB_GW5_51) {
+        const char *lk = "/run/smartx/smartx_MGU_GW_5_SINK_CF_48_MULTICHANNEL_p.lock";
+        cands[nc++] = (PcmCandidate){ DEFAULT_AVB_GW5_PCM, lk, 6u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ "smartx:MGU_GW_5_SINK_CF_48_MULTICHANNEL", lk, 6u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ "plug:avb:MGU_GW_5_SINK_CF_48_MULTICHANNEL", lk, 6u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ "avb:MGU_GW_5_SINK_CF_48_MULTICHANNEL", lk, 6u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ "plug:smartx:MGU_GW_5_SINK_CF_48_STEREO", lk, 2u, ASD20D_INTERNAL_RATE };
+    } else if (target_mode == ASD_OUT_SMARTX_NAVI) {
+        const char *lk = "/run/smartx/smartx_Nuance_Navi_physical_Source_CF_24_MONO_p.lock";
+        cands[nc++] = (PcmCandidate){ DEFAULT_NAVI_PCM, lk, 1u, ASD20D_OVERLAY_RATE };
+        cands[nc++] = (PcmCandidate){ "smartx:Nuance_Navi_physical_Source_CF_24_MONO", lk, 1u, ASD20D_OVERLAY_RATE };
     } else {
-        pcm = NULL;
+        cands[nc++] = (PcmCandidate){ g_overlay_pcm, g_overlay_lock, 1u, ASD20D_OVERLAY_RATE };
+        cands[nc++] = (PcmCandidate){ "smartx:Media_Overlay_Converter_Source_CF_24_MONO", g_overlay_lock, 1u, ASD20D_OVERLAY_RATE };
     }
-    if (!had_lock && syscall(SYS_stat, pcm_lock, &st_after) == 0 && st_after.st_uid == geteuid() &&
-        (st_after.st_mode & 0777) != 0660) {
-        if (chmod(pcm_lock, 0660) != 0) {
-            log_msg("chmod smartx lock", strerror(errno));
+
+    int fmt_s16 = 2; /* SND_PCM_FORMAT_S16_LE fallback */
+    if (g_alsa.format_value) {
+        int f = g_alsa.format_value("S16_LE");
+        if (f >= 0) fmt_s16 = f;
+    }
+
+    static const unsigned kBuffers[4] = { 21333u, 42666u, 64000u, 100000u };
+    snd_pcm_t *pcm = NULL;
+    unsigned win_ch = 0u;
+    unsigned win_rate = 0u;
+    int last_err = -ENODEV;
+
+    for (int ci = 0; ci < nc && !pcm; ++ci) {
+        const PcmCandidate *c = &cands[ci];
+        struct stat st_before, st_after;
+        int had_lock = (c->lock && syscall(SYS_stat, c->lock, &st_before) == 0);
+        snd_pcm_t *cand_pcm = NULL;
+        int err = g_alsa.open(&cand_pcm, c->pcm, 0 /* PLAYBACK */, 1 /* NONBLOCK */);
+        if (err || !cand_pcm) {
+            last_err = err ? err : -EIO;
+            log_pcm_err("open_fail", c->pcm, c->channels, c->rate, 0u, 0, last_err);
+            continue;
+        }
+        int ok = 0;
+        for (int sr = 0; sr <= 1 && !ok; ++sr) {
+            for (int bi = 0; bi < 4 && !ok; ++bi) {
+                /* 3 = SND_PCM_ACCESS_RW_INTERLEAVED */
+                int pe = g_alsa.set_params(cand_pcm, fmt_s16, 3, c->channels, c->rate, sr, kBuffers[bi]);
+                if (pe == 0) {
+                    if (g_alsa.prepare) (void)g_alsa.prepare(cand_pcm);
+                    char okmsg[256];
+                    snprintf(okmsg, sizeof(okmsg), "dev=%s ch=%u rate=%u buf=%u soft=%d",
+                             c->pcm, c->channels, c->rate, kBuffers[bi], sr);
+                    log_msg("PCM opened", okmsg);
+                    pcm = cand_pcm;
+                    win_ch = c->channels;
+                    win_rate = c->rate;
+                    last_err = 0;
+                    ok = 1;
+                } else {
+                    last_err = pe;
+                    log_pcm_err("params_fail", c->pcm, c->channels, c->rate, kBuffers[bi], sr, pe);
+                }
+            }
+        }
+        if (!ok) {
+            g_alsa.close(cand_pcm);
+        } else if (!had_lock && c->lock && syscall(SYS_stat, c->lock, &st_after) == 0 &&
+                   st_after.st_uid == geteuid() && (st_after.st_mode & 0777) != 0660) {
+            if (chmod(c->lock, 0660) != 0) {
+                log_msg("chmod smartx lock", strerror(errno));
+            }
         }
     }
-    if (err) log_msg("SmartX PCM open failed", g_alsa.strerror(err));
-    else log_msg("SmartX PCM opened", pcm_name);
 
     pthread_mutex_lock(&g_mu);
     g_open.got = pcm;
     g_open.mode = target_mode;
-    g_open.err = err;
+    g_open.channels = win_ch;
+    g_open.rate = win_rate;
+    g_open.err = last_err;
     g_open.busy = 0;
-    g_open.next_try_s = now_mono_s() + 1.0;
+    g_open.next_try_s = now_mono_s() + (pcm ? 0.5 : 2.0);
     pthread_mutex_unlock(&g_mu);
     return NULL;
 }
 
-static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode) {
+static int16_t f_to_s16_local(float v) {
+    if (v > 0.999f) v = 0.999f;
+    if (v < -0.999f) v = -0.999f;
+    return (int16_t)(v * 32767.0f);
+}
+
+/* Generates pulsed channel-ID tone (70 Hz for LFE ch 4, 440 Hz otherwise).
+ * ping_ch: 1=FL, 2=FR, 3=FC, 4=LFE, 5=RL, 6=RR. */
+static void render_ping_block(int16_t *out, uint32_t frames, unsigned channels, unsigned rate,
+                              uint8_t ping_ch, float vol, double *phase, double *clock_s) {
+    memset(out, 0, (size_t)frames * (size_t)channels * sizeof(int16_t));
+    if (ping_ch < 1u || ping_ch > 6u || channels == 0u || rate == 0u) return;
+
+    const float freq = (ping_ch == 4u) ? 70.0f : 440.0f;
+    const float two_pi = 6.283185307179586f;
+    const double dphase = (double)two_pi * (double)freq / (double)rate;
+    const double dt = 1.0 / (double)rate;
+    const float amp = asd_clamp(0.35f * vol, 0.05f, 0.45f);
+    const unsigned ch_idx = (unsigned)(ping_ch - 1u);
+
+    for (uint32_t i = 0; i < frames; ++i) {
+        double cyc = *clock_s;
+        while (cyc >= 0.40) cyc -= 0.40;
+        float env = (cyc < 0.25) ? 1.0f : 0.0f;
+        if (cyc < 0.01) env = (float)(cyc / 0.01);
+        else if (cyc > 0.23 && cyc < 0.25) env = (float)((0.25 - cyc) / 0.02);
+
+        float s = asd_sin((float)(*phase)) * amp * env;
+        int16_t q = f_to_s16_local(s);
+        int16_t qn = f_to_s16_local(-s);
+        int16_t *fr = out + (size_t)i * (size_t)channels;
+
+        if (channels == 1u) {
+            fr[0] = q;
+        } else if (channels == 2u) {
+            if (ping_ch == 1u) { fr[0] = q; }
+            else if (ping_ch == 2u) { fr[1] = q; }
+            else if (ping_ch == 3u || ping_ch == 4u) { fr[0] = q; fr[1] = q; }
+            else if (ping_ch == 5u) { fr[0] = q; fr[1] = qn; }
+            else { fr[0] = qn; fr[1] = q; }
+        } else if (channels == 6u) {
+            fr[ch_idx] = q;
+        } else if (channels == 8u) {
+            /* ch 0..1 = stereo mirror (FL/FR/FC/LFE), ch 2..7 = discrete 5.1 */
+            fr[2u + ch_idx] = q;
+            if (ping_ch == 1u) { fr[0] = q; }
+            else if (ping_ch == 2u) { fr[1] = q; }
+            else if (ping_ch == 3u || ping_ch == 4u) { fr[0] = q; fr[1] = q; }
+        }
+
+        *phase += dphase;
+        if (*phase >= (double)two_pi) *phase -= (double)two_pi;
+        *clock_s += dt;
+        if (*clock_s >= 4.0) *clock_s -= 4.0;
+    }
+}
+
+static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, unsigned rate) {
+    (void)pcm_mode;
     AsdDsp dsp;
     asd_dsp_init(&dsp);
     int16_t out24[ASD20D_BLOCK_24K];
     int16_t out48s[ASD20D_BLOCK_48K * 2u];
-    const int is_stereo = (pcm_mode == ASD_OUT_SMARTX_STEREO);
-    const unsigned long block_frames = is_stereo ? ASD20D_BLOCK_48K : ASD20D_BLOCK_24K;
-    const double block_s = is_stereo
-        ? ((double)ASD20D_BLOCK_48K / (double)ASD20D_INTERNAL_RATE)
-        : ((double)ASD20D_BLOCK_24K / (double)ASD20D_OVERLAY_RATE);
+    int16_t out48_51[ASD20D_BLOCK_48K * 6u];
+    int16_t out48_8[ASD20D_BLOCK_48K * 8u];
+    const unsigned ch = (channels == 8u || channels == 6u || channels == 2u) ? channels : 1u;
+    const unsigned long block_frames = (rate >= 48000u || ch >= 2u) ? ASD20D_BLOCK_48K : ASD20D_BLOCK_24K;
+    const double block_s = (double)block_frames / (double)(rate ? rate : ASD20D_OVERLAY_RATE);
 
+    double ping_phase = 0.0;
+    double ping_clock_s = 0.0;
     int failed = 0;
     double fade_out_s = 0.0;
 
@@ -288,6 +433,7 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode) {
 
         if (__atomic_load_n(&g_stop_req, __ATOMIC_RELAXED)) {
             a.on = 0;
+            a.ping_ch = 0;
             fade_out_s += block_s;
             if (fade_out_s >= 0.18 && dsp.env_master < 0.01f) break;
         } else {
@@ -297,18 +443,51 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode) {
         apply_ask_to_dsp(&dsp, &a, fl);
 
         uint64_t t0 = now_mono_us();
-        if (is_stereo) {
+        int16_t *out_ptr = out24;
+        if (a.on && a.ping_ch >= 1u && a.ping_ch <= 6u) {
+            float pvol = ((float)a.volume / 100.0f);
+            if (ch == 8u) out_ptr = out48_8;
+            else if (ch == 6u) out_ptr = out48_51;
+            else if (ch == 2u) out_ptr = out48s;
+            else out_ptr = out24;
+            render_ping_block(out_ptr, (uint32_t)block_frames, ch,
+                              rate ? rate : ASD20D_OVERLAY_RATE,
+                              a.ping_ch, pvol, &ping_phase, &ping_clock_s);
+            __atomic_store_n(&g_stat.level_pct, (uint8_t)asd_clamp(pvol * 80.0f, 10.0f, 100.0f), __ATOMIC_RELAXED);
+        } else if (ch == 8u) {
             asd_dsp_render_48k_stereo_s16(&dsp, out48s, ASD20D_BLOCK_48K);
+            asd_dsp_render_48k_51_s16(&dsp, out48_51, ASD20D_BLOCK_48K);
+            for (uint32_t i = 0; i < ASD20D_BLOCK_48K; ++i) {
+                int16_t *d = out48_8 + i * 8u;
+                d[0] = out48s[i * 2u + 0u];
+                d[1] = out48s[i * 2u + 1u];
+                d[2] = out48_51[i * 6u + 0u];
+                d[3] = out48_51[i * 6u + 1u];
+                d[4] = out48_51[i * 6u + 2u];
+                d[5] = out48_51[i * 6u + 3u];
+                d[6] = out48_51[i * 6u + 4u];
+                d[7] = out48_51[i * 6u + 5u];
+            }
+            out_ptr = out48_8;
+        } else if (ch == 6u) {
+            asd_dsp_render_48k_51_s16(&dsp, out48_51, ASD20D_BLOCK_48K);
+            out_ptr = out48_51;
+        } else if (ch == 2u) {
+            asd_dsp_render_48k_stereo_s16(&dsp, out48s, ASD20D_BLOCK_48K);
+            out_ptr = out48s;
         } else {
             asd_dsp_render_24k_s16(&dsp, out24, ASD20D_BLOCK_24K);
+            out_ptr = out24;
         }
         uint32_t dt_us = (uint32_t)(now_mono_us() - t0);
-        update_meters(&dsp, dt_us);
+        if (!(a.on && a.ping_ch >= 1u && a.ping_ch <= 6u)) {
+            update_meters(&dsp, dt_us);
+        }
 
         unsigned long off = 0;
         int retries = 0;
         while (off < block_frames) {
-            const void *ptr = is_stereo ? (const void *)(out48s + off * 2u) : (const void *)(out24 + off);
+            const void *ptr = (const void *)(out_ptr + off * (unsigned long)ch);
             long w = g_alsa.writei(pcm, ptr, block_frames - off);
             if (w > 0) {
                 off += (unsigned long)w;
@@ -356,9 +535,11 @@ static void *writer_thread(void *arg) {
         while (!g_active_pcm) pthread_cond_wait(&g_cv, &g_mu);
         snd_pcm_t *pcm = g_active_pcm;
         uint8_t mode = g_active_pcm_mode;
+        unsigned ch = g_active_pcm_channels;
+        unsigned rate = g_active_pcm_rate;
         pthread_mutex_unlock(&g_mu);
 
-        int failed = run_alsa_stream(pcm, mode);
+        int failed = run_alsa_stream(pcm, mode, ch, rate);
 
         pthread_mutex_lock(&g_mu);
         g_active_pcm = NULL;
@@ -377,6 +558,13 @@ static void *writer_thread(void *arg) {
     return NULL;
 }
 
+static void add_gid_unique(gid_t *groups, int *ng, int cap, gid_t g) {
+    for (int i = 0; i < *ng; ++i) {
+        if (groups[i] == g) return;
+    }
+    if (*ng < cap) groups[(*ng)++] = g;
+}
+
 static int drop_root_permanently(const char *user) {
     if (geteuid() != 0) return 1;
     struct passwd *pw = getpwnam(user);
@@ -384,23 +572,38 @@ static int drop_root_permanently(const char *user) {
         log_msg("invalid unprivileged user", user);
         return 0;
     }
-    gid_t groups[8];
+    gid_t groups[16];
     int ng = 0;
     struct group *g_audio = getgrnam("audio");
     struct group *g_alsa_grp = getgrnam("mgu_alsa");
     struct group *g_oap = getgrnam("tm_oap_app");
-    if (g_alsa_grp) groups[ng++] = g_alsa_grp->gr_gid;
-    if (g_audio) {
-        int dup = 0;
-        for (int i = 0; i < ng; ++i) if (groups[i] == g_audio->gr_gid) dup = 1;
-        if (!dup && ng < 8) groups[ng++] = g_audio->gr_gid;
+    if (g_alsa_grp) add_gid_unique(groups, &ng, 16, g_alsa_grp->gr_gid);
+    if (g_audio)    add_gid_unique(groups, &ng, 16, g_audio->gr_gid);
+    add_gid_unique(groups, &ng, 16, g_oap ? g_oap->gr_gid : (gid_t)12202);
+
+    /* Dynamically discover real SmartX and AVB /dev/shm group IDs */
+    DIR *d = opendir("/dev/shm");
+    if (d) {
+        struct dirent *ent;
+        while ((ent = readdir(d)) != NULL) {
+            if (strncmp(ent->d_name, "smartx_", 7) != 0 &&
+                strncmp(ent->d_name, "avb_", 4) != 0) {
+                continue;
+            }
+            char full[320];
+            int n = snprintf(full, sizeof(full), "/dev/shm/%s", ent->d_name);
+            if (n < 0 || n >= (int)sizeof(full)) continue;
+            struct stat st;
+            if (syscall(SYS_stat, full, &st) == 0 && st.st_gid != 0) {
+                add_gid_unique(groups, &ng, 16, st.st_gid);
+            }
+        }
+        closedir(d);
     }
-    gid_t oap_gid = g_oap ? g_oap->gr_gid : (gid_t)12202;
-    {
-        int dup = 0;
-        for (int i = 0; i < ng; ++i) if (groups[i] == oap_gid) dup = 1;
-        if (!dup && ng < 8) groups[ng++] = oap_gid;
-    }
+    /* Explicit G31 LCI MGU ID7 SmartX (917) and AVB (916) fallback gids */
+    add_gid_unique(groups, &ng, 16, (gid_t)917);
+    add_gid_unique(groups, &ng, 16, (gid_t)916);
+
     if (ng == 0) {
         groups[0] = pw->pw_gid;
         ng = 1;
@@ -414,6 +617,15 @@ static int drop_root_permanently(const char *user) {
         log_msg("failed to drop root privileges", strerror(errno));
         return 0;
     }
+
+    char gmsg[256];
+    int pos = snprintf(gmsg, sizeof(gmsg), "uid=%lu gid=%lu supp=",
+                       (unsigned long)pw->pw_uid, (unsigned long)gid);
+    for (int i = 0; i < ng && pos < (int)sizeof(gmsg) - 12; ++i) {
+        pos += snprintf(gmsg + pos, sizeof(gmsg) - (size_t)pos, "%s%lu",
+                        i ? "," : "", (unsigned long)groups[i]);
+    }
+    log_msg("dropped root", gmsg);
     return 1;
 }
 
@@ -434,7 +646,7 @@ static int ask_is_sane(const AsdAsk *a) {
            asd_isfinite(a->dt_torque_s) && a->dt_torque_s >= 0.0f && a->dt_torque_s <= 5.0f &&
            a->fresh <= ASD_FRESH_BOTH &&
            a->preset < ASD_PRESET_COUNT &&
-           a->output_mode <= ASD_OUT_SMARTX_STEREO &&
+           a->output_mode <= ASD_OUT_SMARTX_NAVI &&
            a->volume <= 100u && a->hump_pct <= 150u && a->high_pct <= 150u &&
            a->high_attack_10ms >= 10u && a->high_attack_10ms <= 60u &&
            a->high_release_10ms >= 2u && a->high_release_10ms <= 25u &&
@@ -445,7 +657,8 @@ static int ask_is_sane(const AsdAsk *a) {
            a->engine_run <= 3u &&
            a->spatial_rear_pct <= 150u &&
            a->rear_door_pct <= 100u &&
-           a->turbo_right_pct <= 150u;
+           a->turbo_right_pct <= 150u &&
+           a->ping_ch <= 6u;
 }
 
 /* ---------------- Offline CLI Modes (--wav, --wav51, --raw, --bench, --probe-smartx) ---------------- */
@@ -815,6 +1028,8 @@ int main(int argc, char **argv) {
     AsdCarplayClient cp_client;
     asd_cp_init(&cp_client, g_carplay_sock);
     double next_cp_block_s = 0.0;
+    double cp_ping_phase = 0.0;
+    double cp_ping_clock_s = 0.0;
     int16_t cp_stereo[ASD20D_BLOCK_48K * 2u];
 
     log_msg("ready", ASD20D_VERSION);
@@ -939,8 +1154,11 @@ int main(int argc, char **argv) {
         want_on = g_ask.on ? 1 : 0;
         pthread_mutex_unlock(&g_mu);
 
-        /* ---- ALSA backends: mode 0 (24k mono overlay) & mode 2 (48k stereo Logic 7) ---- */
-        int mode_is_alsa = (mode == ASD_OUT_SMARTX_OVERLAY || mode == ASD_OUT_SMARTX_STEREO);
+        /* ---- ALSA backends: mode 0 (24k overlay), 2 (SmartX 5.1/8ch), 3 (AVB GW5 5.1), 4 (Navi 24k) ---- */
+        int mode_is_alsa = (mode == ASD_OUT_SMARTX_OVERLAY ||
+                            mode == ASD_OUT_SMARTX_51 ||
+                            mode == ASD_OUT_AVB_GW5_51 ||
+                            mode == ASD_OUT_SMARTX_NAVI);
         int want_alsa = have_alsa && want_on && mode_is_alsa;
         snd_pcm_t *to_close = NULL;
         int spawn_open = 0;
@@ -956,6 +1174,8 @@ int main(int argc, char **argv) {
             if (want_alsa && g_open.mode == mode) {
                 g_active_pcm = g_open.got;
                 g_active_pcm_mode = g_open.mode;
+                g_active_pcm_channels = g_open.channels;
+                g_active_pcm_rate = g_open.rate;
                 g_open.got = NULL;
                 __atomic_store_n(&g_stop_req, 0, __ATOMIC_RELAXED);
                 pthread_cond_signal(&g_cv);
@@ -965,7 +1185,7 @@ int main(int argc, char **argv) {
             }
         }
         if (g_active_pcm) {
-            /* Stop active PCM if turned off, switched to CarPlay, or switched mono<->stereo */
+            /* Stop active PCM if turned off, switched to CarPlay, or switched mode */
             int mismatch = (!want_alsa || g_active_pcm_mode != mode);
             __atomic_store_n(&g_stop_req, mismatch, __ATOMIC_RELAXED);
         } else if (want_alsa && !g_open.busy && !g_open.got && !to_close && now >= g_open.next_try_s) {
@@ -1007,14 +1227,22 @@ int main(int argc, char **argv) {
                     apply_ask_to_dsp(&cp_dsp, &cp_ask_shadow, cp_flags_pending);
                     cp_flags_pending = 0;
                     uint64_t t0 = now_mono_us();
-                    asd_dsp_render_48k_stereo_s16(&cp_dsp, cp_stereo, ASD20D_BLOCK_48K);
+                    if (cp_ask_shadow.on && cp_ask_shadow.ping_ch >= 1u && cp_ask_shadow.ping_ch <= 6u) {
+                        float pvol = (float)cp_ask_shadow.volume / 100.0f;
+                        render_ping_block(cp_stereo, ASD20D_BLOCK_48K, 2u, ASD20D_INTERNAL_RATE,
+                                          cp_ask_shadow.ping_ch, pvol, &cp_ping_phase, &cp_ping_clock_s);
+                    } else {
+                        asd_dsp_render_48k_stereo_s16(&cp_dsp, cp_stereo, ASD20D_BLOCK_48K);
+                    }
                     uint32_t dt_us = (uint32_t)(now_mono_us() - t0);
                     if (!asd_cp_send(&cp_client, cp_stereo, ASD20D_BLOCK_48K)) {
                         g_stat.carplay_ready = 0;
                         break;
                     }
                     g_stat.mixed_blocks = cp_client.sent_blocks;
-                    update_meters(&cp_dsp, dt_us);
+                    if (!(cp_ask_shadow.on && cp_ask_shadow.ping_ch >= 1u && cp_ask_shadow.ping_ch <= 6u)) {
+                        update_meters(&cp_dsp, dt_us);
+                    }
                     next_cp_block_s += (double)ASD20D_BLOCK_48K / (double)ASD20D_INTERNAL_RATE;
                 }
             } else {

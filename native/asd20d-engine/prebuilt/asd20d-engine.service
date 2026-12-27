@@ -10,7 +10,7 @@ StartLimitIntervalSec=0
 User=root
 RuntimeDirectory=asd20d
 RuntimeDirectoryMode=0755
-ExecStart=/bin/sh -c 'mkdir -p /run/asd20d; touch /run/asd20d/engine.log; chmod 0644 /run/asd20d/engine.log; f=/run/asd20d-0.2.3.starts; now=$$(date +%%s); n=0; keep=; for t in $$(cat $$f 2>/dev/null); do case $$t in ""|*[!0-9]*) continue;; esac; a=$$((now - t)); if [ $$a -ge 0 ] && [ $$a -lt 600 ]; then n=$$((n + 1)); keep="$$keep $$t"; fi; done; if [ $$n -ge 5 ]; then echo "asd20d-engine: 5 starts in 10 min, stopping safely" >>/run/asd20d/engine.log; exit 0; fi; echo $$keep $$now > $$f; exec /var/opt/asd20d-engine/current/asd20d-engine >>/run/asd20d/engine.log 2>&1'
+ExecStart=/bin/sh -c 'mkdir -p /run/asd20d; touch /run/asd20d/engine.log; chmod 0644 /run/asd20d/engine.log; f=/run/asd20d-0.2.4.starts; now=$$(date +%%s); n=0; keep=; for t in $$(cat $$f 2>/dev/null); do case $$t in ""|*[!0-9]*) continue;; esac; a=$$((now - t)); if [ $$a -ge 0 ] && [ $$a -lt 600 ]; then n=$$((n + 1)); keep="$$keep $$t"; fi; done; if [ $$n -ge 5 ]; then echo "asd20d-engine: 5 starts in 10 min, stopping safely" >>/run/asd20d/engine.log; exit 0; fi; echo $$keep $$now > $$f; exec /var/opt/asd20d-engine/current/asd20d-engine >>/run/asd20d/engine.log 2>&1'
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=5

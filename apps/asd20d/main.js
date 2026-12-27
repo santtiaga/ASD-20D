@@ -1,6 +1,6 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// ASD 20d v0.2.2 — iDrive 7 OAP app with MGU22 (ID8) 60 fps UI for BMW
+// ASD 20d v0.2.4 — iDrive 7 OAP app with MGU22 (ID8) 60 fps UI for BMW
 // G31/G30 LCI 520d (B47D20 MHEV + ZF 8HP + SA688 Harman Kardon).
 // Strict Node 8 / ES2017 compatible.
 var clientMod = require('./client');
@@ -13,6 +13,7 @@ var EngineClient = clientMod.EngineClient;
 var OverlayRoute = routeMod.OverlayRoute;
 
 var PRESET_NAMES = ['B57 Deep', 'B57 Sport', 'B58 Silk', 'V8 Low'];
+var PING_LABELS = ['', 'FL', 'FR', 'FC', 'LFE', 'RL', 'RR'];
 var BLOOM_STEPS = [150, 200, 250, 300, 350, 450, 600];
 var CUT_STEPS = [20, 30, 40, 50, 70, 100, 150, 250];
 var CALL_ACTIVE_RE = /ACTIVE|RING|DIALING|HOLD|ALERT/i;
@@ -82,6 +83,10 @@ function createController(ctx, deps) {
     var soundOn = false;
     var demoUntil = 0;
     var demoStartedAt = 0;
+    var pingCh = 0;
+    var pingTimer = null;
+    var engineLogLast = '';
+    var lastLogReadAt = 0;
     var callActive = false;
     var volEditing = false;
     var volTouching = false;
@@ -117,6 +122,25 @@ function createController(ctx, deps) {
 
     function nowMs() { return Date.now(); }
 
+    function refreshEngineLog(now) {
+        if (now - lastLogReadAt < 2000) return;
+        lastLogReadAt = now;
+        try {
+            var lines = audioProbeMod.readEngineLogTail(null, null, 1);
+            engineLogLast = lines && lines.length ? lines[lines.length - 1] : '';
+        } catch (e) {
+            engineLogLast = '';
+        }
+    }
+
+    function stopPing() {
+        if (pingTimer) {
+            clearInterval(pingTimer);
+            pingTimer = null;
+        }
+        pingCh = 0;
+    }
+
     function isMutedByCar() {
         if (callActive) return 'call';
         if (lastGear === -1) return 'reverse';
@@ -126,8 +150,8 @@ function createController(ctx, deps) {
     }
 
     function activeOutputMode() {
-        var m = numSetting(settings, 'output_mode', 0);
-        return (m === 1 || m === 2) ? m : 0;
+        var m = Math.round(numSetting(settings, 'output_mode', 0));
+        return (m >= 0 && m <= 4) ? m : 0;
     }
 
     function currentPreset() {
@@ -169,8 +193,8 @@ function createController(ctx, deps) {
         if (boolSetting(settings, 'logic7_matrix', true)) f2 |= clientMod.FLAG2_LOGIC7;
         if (boolSetting(settings, 'auto_drive_mode', true)) f2 |= clientMod.FLAG2_AUTO_MODE;
 
-        var muteReason = demo ? '' : isMutedByCar();
-        var wantOn = (soundOn || demo) && !muteReason;
+        var muteReason = (demo || pingCh > 0) ? '' : isMutedByCar();
+        var wantOn = (soundOn || demo || pingCh > 0) && !muteReason;
 
         return {
             rpm: rpm,
@@ -197,17 +221,20 @@ function createController(ctx, deps) {
             rearDoorPct: numSetting(settings, 'rear_door_pct', 60),
             turboRightPct: numSetting(settings, 'turbo_right_pct', 85),
             dtPedalMs: dpm,
-            flags2: f2
+            flags2: f2,
+            pingCh: pingCh
         };
     }
 
     function syncRoute(wantOn) {
         var mode = activeOutputMode();
-        if (mode === 1) {
+        if (mode === 1 || mode === 3) {
             if (route.ownedId) route.disconnect();
             return;
         }
-        var targetSrc = mode === 2 ? routeMod.STEREO_SOURCE_ID : routeMod.OVERLAY_SOURCE_ID;
+        var targetSrc = mode === 2
+            ? routeMod.MEDIA_51_SOURCE_ID
+            : (mode === 4 ? routeMod.NAVI_SOURCE_ID : routeMod.OVERLAY_SOURCE_ID);
         if (wantOn && !route.busy && route.state !== 'refused' && route.state !== 'unavailable') {
             if (!route.ownedId || route.ownedSource !== targetSrc) {
                 route.connect(targetSrc);
@@ -308,6 +335,9 @@ function createController(ctx, deps) {
             engine: eng,
             engineConnected: engine.connected,
             engineError: engine.lastError,
+            engineLogLast: engineLogLast,
+            pingCh: pingCh,
+            pingLabel: PING_LABELS[pingCh] || '',
             routeState: route.state,
             routeWhy: route.why,
             activeSources: route.lastActiveOther,
@@ -346,7 +376,10 @@ function createController(ctx, deps) {
         },
         toggleSound: function () {
             soundOn = !soundOn;
-            if (!soundOn) demoUntil = 0;
+            if (!soundOn) {
+                demoUntil = 0;
+                stopPing();
+            }
             if (soundOn && route.state === 'refused') route.state = 'idle';
             pushTelemetry(0, 0);
             return render();
@@ -357,14 +390,36 @@ function createController(ctx, deps) {
             return render();
         },
         runDemo: function () {
+            stopPing();
             demoStartedAt = nowMs();
             demoUntil = demoStartedAt + 8000;
             if (route.state === 'refused') route.state = 'idle';
             pushTelemetry(clientMod.FRESH_BOTH, clientMod.FLAG2_PEDAL_FRESH | clientMod.FLAG2_BOOST_FRESH);
             return render();
         },
+        runChannelPing: function () {
+            if (pingTimer) {
+                stopPing();
+                pushTelemetry(0, 0);
+                return render();
+            }
+            demoUntil = 0;
+            if (route.state === 'refused') route.state = 'idle';
+            pingCh = 1;
+            pushTelemetry(0, 0);
+            pingTimer = setInterval(function () {
+                if (pingCh >= 6) {
+                    stopPing();
+                } else {
+                    pingCh += 1;
+                }
+                pushTelemetry(0, 0);
+                render();
+            }, 1000);
+            return render();
+        },
         cycleOutput: function () {
-            settings.set('output_mode', (activeOutputMode() + 1) % 3);
+            settings.set('output_mode', (activeOutputMode() + 1) % 5);
             route.state = 'idle';
             route.why = '';
             pushTelemetry(0, 0);
@@ -655,6 +710,7 @@ function createController(ctx, deps) {
 
         tickTimer = setInterval(function () {
             var t = nowMs();
+            refreshEngineLog(t);
             if ((soundOn || t < demoUntil) && t - lastPromptCheckAt >= 1200) {
                 lastPromptCheckAt = t;
                 route.inspect().catch(function () {});
@@ -662,6 +718,7 @@ function createController(ctx, deps) {
             pushTelemetry(t < demoUntil ? clientMod.FRESH_BOTH : 0, t < demoUntil ? (clientMod.FLAG2_PEDAL_FRESH | clientMod.FLAG2_BOOST_FRESH) : 0);
         }, 120);
 
+        refreshEngineLog(nowMs());
         if (typeof ctx.loop === 'function') {
             ctx.loop('MAIN', 15, render);
         }
@@ -670,6 +727,7 @@ function createController(ctx, deps) {
     }
 
     function stop() {
+        stopPing();
         if (tickTimer) {
             clearInterval(tickTimer);
             tickTimer = null;
@@ -693,6 +751,7 @@ function createController(ctx, deps) {
             return {
                 page: page,
                 soundOn: soundOn,
+                pingCh: pingCh,
                 callActive: callActive,
                 parkingMute: parkingMute,
                 lastRpm: lastRpm,

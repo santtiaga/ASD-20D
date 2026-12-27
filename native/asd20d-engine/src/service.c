@@ -94,6 +94,8 @@ static struct {
     uint8_t  band2_pct;
     uint8_t  turbo_pct;
     uint8_t  cut_active;
+    uint8_t  delta_phase;
+    int8_t   delta_tq_pct;
     uint32_t underruns;
     uint32_t max_block_us;
     uint32_t mixed_blocks;
@@ -195,6 +197,7 @@ static void update_meters(const AsdDsp *dsp, uint32_t block_us) {
     uint8_t rd = (uint8_t)asd_clamp(dsp->last_rear_rms * 180.0f, 0.0f, 100.0f);
     uint8_t b2 = (uint8_t)asd_clamp(dsp->last_b2_rms * 140.0f, 0.0f, 100.0f);
     uint8_t tb = (uint8_t)asd_clamp(dsp->last_turbo_rms * 200.0f, 0.0f, 100.0f);
+    int8_t  dpct = (int8_t)asd_clamp((dsp->tel.delta_tq_nm / (dsp->params.max_torque_nm > 1.0f ? dsp->params.max_torque_nm : 400.0f)) * 100.0f, -100.0f, 100.0f);
     uint8_t prev = __atomic_load_n(&g_stat.level_pct, __ATOMIC_RELAXED);
     if (pk > prev) __atomic_store_n(&g_stat.level_pct, pk, __ATOMIC_RELAXED);
     __atomic_store_n(&g_stat.band1_pct, b1, __ATOMIC_RELAXED);
@@ -202,6 +205,8 @@ static void update_meters(const AsdDsp *dsp, uint32_t block_us) {
     __atomic_store_n(&g_stat.band2_pct, b2, __ATOMIC_RELAXED);
     __atomic_store_n(&g_stat.turbo_pct, tb, __ATOMIC_RELAXED);
     __atomic_store_n(&g_stat.cut_active, dsp->tel.cut_active ? 1u : 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_stat.delta_phase, dsp->tel.delta_phase, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_stat.delta_tq_pct, dpct, __ATOMIC_RELAXED);
     uint32_t rpm_bits = 0;
     memcpy(&rpm_bits, &dsp->smooth_rpm, sizeof(rpm_bits));
     __atomic_store_n(&g_stat.eff_rpm_bits, rpm_bits, __ATOMIC_RELAXED);
@@ -365,6 +370,8 @@ static void *writer_thread(void *arg) {
         __atomic_store_n(&g_stat.band2_pct, 0, __ATOMIC_RELAXED);
         __atomic_store_n(&g_stat.turbo_pct, 0, __ATOMIC_RELAXED);
         __atomic_store_n(&g_stat.cut_active, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_stat.delta_phase, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_stat.delta_tq_pct, 0, __ATOMIC_RELAXED);
         pthread_mutex_unlock(&g_mu);
     }
     return NULL;
@@ -994,6 +1001,8 @@ int main(int argc, char **argv) {
                 __atomic_store_n(&g_stat.band2_pct, 0, __ATOMIC_RELAXED);
                 __atomic_store_n(&g_stat.turbo_pct, 0, __ATOMIC_RELAXED);
                 __atomic_store_n(&g_stat.cut_active, 0, __ATOMIC_RELAXED);
+                __atomic_store_n(&g_stat.delta_phase, 0, __ATOMIC_RELAXED);
+                __atomic_store_n(&g_stat.delta_tq_pct, 0, __ATOMIC_RELAXED);
             }
         }
 
@@ -1010,6 +1019,8 @@ int main(int argc, char **argv) {
             say.turbo_pct = __atomic_load_n(&g_stat.turbo_pct, __ATOMIC_RELAXED);
             say.rear_pct  = __atomic_load_n(&g_stat.rear_pct, __ATOMIC_RELAXED);
             say.cut_active = __atomic_load_n(&g_stat.cut_active, __ATOMIC_RELAXED);
+            say.delta_phase = __atomic_load_n(&g_stat.delta_phase, __ATOMIC_RELAXED);
+            say.delta_tq_pct = __atomic_load_n(&g_stat.delta_tq_pct, __ATOMIC_RELAXED);
             say.preset_count = ASD_PRESET_COUNT;
             say.underruns = __atomic_load_n(&g_stat.underruns, __ATOMIC_RELAXED);
             uint32_t rpm_bits = __atomic_load_n(&g_stat.eff_rpm_bits, __ATOMIC_RELAXED);

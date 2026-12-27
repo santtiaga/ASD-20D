@@ -83,12 +83,17 @@ test('client.js v0.2.0 packAsk and parseSay 48B/32B framing', () => {
     sayBuf.writeUInt32LE(12, 24);
     sayBuf.writeUInt8(1, 28); // cutActive
     sayBuf.writeUInt8(29, 29); // rearPct
+    sayBuf.writeUInt8(4, 30); // deltaPhase = LIFT-OFF
+    sayBuf.writeInt8(-42, 31); // deltaTqPct = -42%
 
     const say = client.parseSay(sayBuf);
     assert.equal(say.activeMode, 2);
     assert.equal(say.turboPct, 51);
     assert.equal(say.rearPct, 29);
     assert.equal(say.cutActive, true);
+    assert.equal(say.deltaPhase, 4);
+    assert.equal(say.deltaPhaseName, 'LIFT-OFF');
+    assert.equal(say.deltaTqPct, -42);
 });
 
 test('signals_bus.js exact BMW SOME/IP decoders and PedalGuard', () => {
@@ -231,11 +236,18 @@ test('ui_mgu22.js renders all 4 tabs on both GPU Recorder (OP.GLYPHS, zero M.IMA
         volume: 70, volEditing: true, humpPct: 100, highPct: 100,
         rearDoorPct: 60, turboRightPct: 85, spatialRearPct: 100,
         highAttackMs: 270, highReleaseMs: 45, logic7: true, autoDriveMode: true,
-        engine: { state: 'running', realtime: true, band1Pct: 65, rearPct: 32, band2Pct: 78, turboPct: 54, maxBlockUs: 68, underruns: 0, mixedBlocks: 12, cutActive: true },
+        engine: { state: 'running', realtime: true, band1Pct: 65, rearPct: 32, band2Pct: 78, turboPct: 54, maxBlockUs: 68, underruns: 0, mixedBlocks: 12, cutActive: true, deltaPhase: 3, deltaPhaseName: 'SHIFT CUT', deltaTqPct: -42 },
         engineConnected: true, engineError: '', routeState: 'joined', routeWhy: '', activeSources: 'CarLifeMedia',
         signalRows: [
             { label: 'AcceleratorPedal', value: '92 %', rate: '20.0 Hz', source: 'guard: trusted', status: 'live' },
-            { label: 'FES Torque', value: '385 Nm', rate: '16.0 Hz', source: 'FES live', status: 'live' }
+            { label: 'FES Torque', value: '385 Nm', rate: '16.0 Hz', source: 'FES live', status: 'live' },
+            { label: 'FES Boost (VTG)', value: '1.85 bar', rate: '16.0 Hz', source: 'BAR', status: 'live' },
+            { label: 'CDS Engine Speed', value: '3300 rpm', rate: '16.0 Hz', source: 'CDS.statusEngineSpeed2', status: 'live' },
+            { label: 'Gearbox (ZF 8HP)', value: 'G3', rate: '10.0 Hz', source: 'VehicleInformation', status: 'live' },
+            { label: 'Drive Mode (FES)', value: 'SPORT', rate: '2.0 Hz', source: 'FES dynamic switch', status: 'live' },
+            { label: 'Engine Status (MHEV)', value: 'RUNNING', rate: '5.0 Hz', source: 'CDS.statusEngineStatus', status: 'live' },
+            { label: 'Fuel Injection (raw)', value: '124', rate: '10.0 Hz', source: 'CDS2 backup', status: 'live' },
+            { label: 'DME Delta (Req-Act)', value: 'SHIFT CUT -42%', rate: '10 Hz', source: 'virtual B47 map', status: 'warn' }
         ]
     };
     const noop = () => {};
@@ -259,15 +271,28 @@ test('ui_mgu22.js renders all 4 tabs on both GPU Recorder (OP.GLYPHS, zero M.IMA
         uiMgu22.render(cv, null, vm, actions);
         assert.equal(cv.w, 1600);
     }
+
+    // Exercise live SPOOL, ON-TARGET, and LIFT-OFF status pills on Sound tab
+    const phases = [
+        { deltaPhase: 1, deltaPhaseName: 'SPOOL', deltaTqPct: 38, cutActive: false },
+        { deltaPhase: 2, deltaPhaseName: 'ON-TARGET', deltaTqPct: 4, cutActive: false },
+        { deltaPhase: 4, deltaPhaseName: 'LIFT-OFF', deltaTqPct: -25, cutActive: true }
+    ];
+    for (const ph of phases) {
+        const vm = Object.assign({}, baseVm, { page: 0, engine: Object.assign({}, baseVm.engine, ph) });
+        const rec = new Recorder(1600, 520);
+        uiMgu22.render(rec, null, vm, actions);
+        assert.ok(rec.n > 50, `phase ${ph.deltaPhaseName}: expected GPU commands`);
+    }
 });
 
-test('mgu-repo.json v0.2.0 schema: 1 integrity and renderd tools', () => {
+test('mgu-repo.json v0.2.1 schema: 1 integrity and renderd tools', () => {
     const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
     assert.equal(repo.schema, 1);
     const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
     const appComp = repo.components.find((c) => c.id === 'asd20d');
     assert.ok(engineComp && appComp);
-    assert.equal(appComp.requires['asd20d-engine'], '0.2.0');
+    assert.equal(appComp.requires['asd20d-engine'], '0.2.1');
     assert.equal(appComp.requires['idrive7-renderd'], '2.1.19');
     assert.equal(appComp.requires['mgu-inputgate'], '1.1.0');
     assert.ok(Array.isArray(repo.tools) && repo.tools.some((t) => t.id === 'idrive7-renderd'));

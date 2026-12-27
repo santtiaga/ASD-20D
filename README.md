@@ -1,10 +1,10 @@
-# ASD-20D v0.2.0
+# ASD-20D v0.2.1
 
 **Clean-room MIT Active Sound Design for BMW G31/G30 LCI 520d (`B47D20` MHEV + ZF 8HP + `SA688` Harman Kardon + `HU_MGU` iDrive 7).**
 
 Designed for cars where `RAM [0x37]` has no factory ASD `SWFK` and `FSC 0x01B4 = not available`.
 
-## Key Features (v0.2.0)
+## Key Features (v0.2.1)
 
 - **4-Stem Spatial DSP Engine (`native/asd20d-engine/`, pure C, zero `libm`, `GLIBC <= 2.17`):**
   - **Stem 1 (`body`, 45–220 Hz):** underseat woofers, strictly in-phase inline-6 body (`1.0x`, `1.5x`, `3.0x`; `2.0x` suppressed to avoid beating with 4-cyl `B47`).

@@ -1,6 +1,6 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// MGU22 (iDrive 8) 60 fps GPU + software fallback UI for ASD-20D v0.2.0.
+// MGU22 (iDrive 8) 60 fps GPU + software fallback UI for ASD-20D v0.2.1.
 // Built directly on the OEM visual system from santtiaga/25-IHKA
 // (mgu22_theme.js, mgu22_assets.js, scale_geometry.js).
 // Strict Node 8 / ES2017 compatible.
@@ -79,8 +79,17 @@ function renderSoundTab(cv, t, vm, actions) {
     MGU22.drawStatusPill(cv, t, innerX, 114, 388, stLabel, stKind, vm.muteReason ? 'warning' : 'fan_filled');
     MGU22.drawStatusPill(cv, t, innerX + 404, 114, 210, MODE_LABELS[vm.driveMode] || 'COMFORT',
         vm.driveMode >= 2 ? 'error' : (vm.driveMode === 1 ? 'live' : 'accent'), 'auto');
-    if (eng && eng.cutActive) {
+    var deltaPct = eng && typeof eng.deltaTqPct === 'number' ? eng.deltaTqPct : 0;
+    var deltaSign = (deltaPct >= 0 ? '+' : '') + deltaPct + '%';
+    var dp = eng ? eng.deltaPhase : 0;
+    if (eng && (dp === 3 || eng.cutActive && dp !== 4)) {
         MGU22.drawStatusPill(cv, t, innerX + 630, 114, 190, 'SHIFT CUT', 'warning', 'warning');
+    } else if (eng && dp === 1) {
+        MGU22.drawStatusPill(cv, t, innerX + 630, 114, 190, 'SPOOL ' + deltaSign, 'warning', 'auto');
+    } else if (eng && dp === 4) {
+        MGU22.drawStatusPill(cv, t, innerX + 630, 114, 190, 'LIFT ' + deltaSign, 'accent', 'arrow_down');
+    } else if (eng && dp === 2) {
+        MGU22.drawStatusPill(cv, t, innerX + 630, 114, 190, 'ON-TARGET', 'live', 'sync');
     } else {
         MGU22.drawStatusPill(cv, t, innerX + 630, 114, 190, vm.logic7 ? 'LOGIC 7' : 'STEREO', 'accent', 'sync');
     }
@@ -325,7 +334,7 @@ function renderSignalsTab(cv, t, vm) {
         var valCol = r.status === 'live' ? t.textFocused : (r.status === 'warn' ? t.warn : t.off);
         var txt = r.value + '   (' + r.rate + ')   [' + r.source + ']';
         MGU22.drawDataRow(cv, t, innerX, y, width, r.label, txt, valCol, r.status === 'live', r.status === 'off', i);
-        y += 34;
+        y += 30;
     }
 
     MGU22.drawFooterNotice(cv, t, 'Cut priority: 1) AcceleratorPedal lift -> 2) FES Torque drop -> 3) Upshift -> 4) RPM/Segeln', 'info');
@@ -337,7 +346,7 @@ function renderDebugTab(cv, t, vm, actions) {
     var width = p.w - p.padX * 2;
     var eng = vm.engine;
 
-    MGU22.drawSectionLabel(cv, t, innerX, 128, 'ASD-20D v0.2.0 ENGINE & AUDIO MANAGER DIAGNOSTICS');
+    MGU22.drawSectionLabel(cv, t, innerX, 128, 'ASD-20D v0.2.1 ENGINE & AUDIO MANAGER DIAGNOSTICS');
     var items = [
         ['Engine socket', vm.engineConnected ? 'connected' : ('offline ' + (vm.engineError || '')), vm.engineConnected],
         ['Backend & RT', OUTPUT_SHORT[vm.outputMode] + ' | SCHED_RR: ' + (eng && eng.realtime ? 'yes' : 'no'), !!(eng && eng.realtime)],

@@ -93,6 +93,11 @@ typedef struct AsdTelemetry {
     int8_t  gear;           /* -1=R, 0=N/P, 1..8, 127=unknown */
     uint8_t drive_mode;     /* enum AsdDriveMode */
     uint8_t engine_run;     /* 0=unk, 1=off, 2=starting, 3=running */
+    float   req_torque_nm;
+    float   req_boost_bar;
+    float   delta_tq_nm;    /* req_torque_nm - torque_nm */
+    float   delta_boost_bar;/* req_boost_bar - boost_bar */
+    uint8_t delta_phase;    /* enum AsdDeltaPhase */
     float   stale_s;
     float   stale_rpm_s;
     float   stale_torque_s;
@@ -113,6 +118,9 @@ typedef struct AsdDsp {
     float        tipin_pulse;
     float        flutter_env;
     float        flutter_phase;
+    float        shift_thump_env;
+    float        shift_thump_phase;
+    float        shift_thump_cooldown_s;
     float        cut_hold_s;
     float        smooth_rpm;
     float        smooth_load;

@@ -1,6 +1,6 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// ASD 20d v0.2.0 — iDrive 7 OAP app with MGU22 (ID8) 60 fps UI for BMW
+// ASD 20d v0.2.1 — iDrive 7 OAP app with MGU22 (ID8) 60 fps UI for BMW
 // G31/G30 LCI 520d (B47D20 MHEV + ZF 8HP + SA688 Harman Kardon).
 // Strict Node 8 / ES2017 compatible.
 var clientMod = require('./client');
@@ -258,7 +258,14 @@ function createController(ctx, deps) {
             { label: 'Gearbox (ZF 8HP)', value: gearVal === -1 ? 'R' : gearVal === 0 ? 'N/P' : (gearVal >= 1 && gearVal <= 10 ? 'G' + gearVal : '--'), rate: fmtRate('gear', now), source: 'VehicleInformation', status: gearVal !== clientMod.GEAR_UNKNOWN ? 'live' : 'off' },
             { label: 'Drive Mode (FES)', value: bus.driveModeName(driveMode), rate: fmtRate('mode', now), source: 'FES dynamic switch', status: rates.info('mode', now).count ? 'live' : 'off' },
             { label: 'Engine Status (MHEV)', value: engineRun === 1 ? 'OFF (Segeln)' : engineRun === 2 ? 'STARTING' : engineRun === 3 ? 'RUNNING' : '--', rate: fmtRate('run', now), source: 'CDS.statusEngineStatus', status: engineRun ? 'live' : 'off' },
-            { label: 'Fuel Injection (raw)', value: lastInjRaw !== null ? String(lastInjRaw) : '--', rate: fmtRate('inj', now), source: 'CDS2 backup', status: lastInjRaw !== null ? 'live' : 'off' }
+            { label: 'Fuel Injection (raw)', value: lastInjRaw !== null ? String(lastInjRaw) : '--', rate: fmtRate('inj', now), source: 'CDS2 backup', status: lastInjRaw !== null ? 'live' : 'off' },
+            {
+                label: 'DME Delta (Req-Act)',
+                value: eng ? ((eng.deltaPhaseName || 'IDLE') + ' ' + (eng.deltaTqPct >= 0 ? '+' : '') + (eng.deltaTqPct || 0) + '%') : '--',
+                rate: '10 Hz',
+                source: 'virtual B47 map',
+                status: !eng ? 'off' : (eng.deltaPhase === 3 || eng.deltaPhase === 1 ? 'warn' : (eng.deltaPhase === 2 || eng.deltaPhase === 4 ? 'live' : 'off'))
+            }
         ];
 
         return {

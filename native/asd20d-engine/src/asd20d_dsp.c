@@ -335,6 +335,69 @@ void asd_dsp_set_params(AsdDsp *st, const AsdParams *p) {
     }
 }
 
+static float b47_req_torque_nm(float pedal_pct, float rpm, float max_torque_nm) {
+    if (pedal_pct < 2.0f) return -15.0f;
+    float p = asd_clamp(pedal_pct * 0.01f, 0.0f, 1.0f);
+    float p_curve = p * (0.65f + 0.35f * p);
+    float rpm_env = 1.0f;
+    if (rpm < 1400.0f) {
+        rpm_env = 0.45f + 0.55f * asd_clamp((rpm - 700.0f) / 700.0f, 0.0f, 1.0f);
+    } else if (rpm > 2800.0f) {
+        rpm_env = 1.0f - 0.32f * asd_clamp((rpm - 2800.0f) / 1800.0f, 0.0f, 1.0f);
+    }
+    return max_torque_nm * rpm_env * p_curve;
+}
+
+static float b47_req_boost_bar(float req_tq, float max_torque_nm, float rpm) {
+    if (req_tq <= 0.0f || max_torque_nm <= 1.0f) return 0.0f;
+    float rpm_fac = asd_clamp((rpm - 900.0f) / 1100.0f, 0.0f, 1.0f);
+    return asd_clamp((req_tq / max_torque_nm) * 1.95f * rpm_fac, 0.0f, 2.2f);
+}
+
+static void trigger_shift_thump(AsdDsp *st) {
+    if (st->shift_thump_cooldown_s <= 0.0f) {
+        st->shift_thump_env = 1.0f;
+        st->shift_thump_phase = 0.0f;
+        st->shift_thump_cooldown_s = 0.280f;
+    }
+}
+
+static void update_delta_model(AsdDsp *st) {
+    if (st->tel.pedal_pct >= 0.0f) {
+        float req_tq = b47_req_torque_nm(st->tel.pedal_pct, st->tel.rpm, st->params.max_torque_nm);
+        float req_bst = b47_req_boost_bar(req_tq, st->params.max_torque_nm, st->tel.rpm);
+        float dtq = req_tq - st->tel.torque_nm;
+        float dbst = (st->tel.boost_bar >= 0.0f)
+            ? (req_bst - st->tel.boost_bar)
+            : ((dtq / st->params.max_torque_nm) * 1.5f);
+
+        st->tel.req_torque_nm = req_tq;
+        st->tel.req_boost_bar = req_bst;
+        st->tel.delta_tq_nm = dtq;
+        st->tel.delta_boost_bar = dbst;
+
+        if (st->tel.pedal_pct > 45.0f && st->tel.cut_active) {
+            st->tel.delta_phase = ASD_PHASE_SHIFT_CUT;
+        } else if (st->tel.cut_active || dtq < -75.0f || dbst < -0.25f) {
+            st->tel.delta_phase = ASD_PHASE_LIFT_OFF;
+        } else if (st->tel.pedal_pct > 25.0f && (dtq > 75.0f || dbst > 0.25f)) {
+            st->tel.delta_phase = ASD_PHASE_SPOOL;
+        } else if (st->tel.load > 0.35f && asd_fabs(dtq) <= 80.0f) {
+            st->tel.delta_phase = ASD_PHASE_ON_TARGET;
+        } else {
+            st->tel.delta_phase = ASD_PHASE_IDLE;
+        }
+    } else {
+        st->tel.req_torque_nm = st->tel.torque_nm;
+        st->tel.req_boost_bar = (st->tel.boost_bar >= 0.0f) ? st->tel.boost_bar : 0.0f;
+        st->tel.delta_tq_nm = 0.0f;
+        st->tel.delta_boost_bar = 0.0f;
+        if (st->tel.cut_active) st->tel.delta_phase = ASD_PHASE_SHIFT_CUT;
+        else if (st->tel.load > 0.35f) st->tel.delta_phase = ASD_PHASE_ON_TARGET;
+        else st->tel.delta_phase = ASD_PHASE_IDLE;
+    }
+}
+
 void asd_dsp_feed_ex(AsdDsp *st, float rpm, float torque_nm, float speed_kmh,
                      float dt_rpm_s, float dt_torque_s, uint8_t fresh_mask) {
     if (!fresh_mask) return;
@@ -371,15 +434,23 @@ void asd_dsp_feed_ex(AsdDsp *st, float rpm, float torque_nm, float speed_kmh,
         st->tel.stale_torque_s = 0.0f;
         st->tel.stale_s = 0.0f;
 
-        /* ZF 8HP torque-intervention / lift-off detector: hold cut for 80 ms so Band 2 drops cleanly */
+        /* ZF 8HP torque-intervention / lift-off detector */
         if (st->tel.torque_rate < -350.0f || inst_tq_rate < -450.0f) {
-            st->cut_hold_s = 0.080f;
+            st->cut_hold_s = 0.085f;
             st->tel.cut_active = 1;
-            if (st->tel.boost_bar > 0.55f || st->tel.load > 0.55f) {
-                st->flutter_env = asd_clamp(0.65f + 0.35f * st->tel.load, 0.5f, 1.0f);
+            update_delta_model(st);
+            if (st->tel.pedal_pct > 45.0f) {
+                /* Foot stays planted -> ZF 8HP torque intervention shift-thump */
+                trigger_shift_thump(st);
+            } else if (st->tel.boost_bar > 0.55f || st->tel.load > 0.55f) {
+                float flt = (st->tel.pedal_pct >= 0.0f)
+                    ? asd_clamp((-st->tel.delta_boost_bar) * 1.0f + (-st->tel.delta_tq_nm / st->params.max_torque_nm) * 0.55f, 0.35f, 1.0f)
+                    : asd_clamp(0.65f + 0.35f * st->tel.load, 0.5f, 1.0f);
+                if (flt > st->flutter_env) st->flutter_env = flt;
             }
         }
     }
+    update_delta_model(st);
 }
 
 void asd_dsp_feed(AsdDsp *st, float rpm, float torque_nm, float speed_kmh, float dt_s) {
@@ -396,15 +467,13 @@ void asd_dsp_feed_predictive(AsdDsp *st, float pedal_pct, float dt_pedal_s,
         st->tel.engine_run = engine_run;
     }
 
-    /* Upshift under load triggers a crisp cut immediately */
+    /* Upshift under load triggers a crisp cut + shift-thump immediately */
     if (gear != ASD_GEAR_UNKNOWN && gear >= -1 && gear <= 10) {
         int8_t prev_g = st->tel.gear;
         if (prev_g >= 1 && prev_g <= 9 && gear > prev_g && st->tel.load > 0.30f) {
             st->cut_hold_s = 0.085f;
             st->tel.cut_active = 1;
-            if (st->tel.boost_bar > 0.50f || st->tel.load > 0.50f) {
-                st->flutter_env = 0.90f;
-            }
+            trigger_shift_thump(st);
         }
         st->tel.gear = gear;
     }
@@ -425,6 +494,7 @@ void asd_dsp_feed_predictive(AsdDsp *st, float pedal_pct, float dt_pedal_s,
             float ped = asd_clamp(pedal_pct, 0.0f, 100.0f);
             float prev_ped = st->tel.pedal_pct;
             float dt_p = asd_clamp(asd_isfinite(dt_pedal_s) ? dt_pedal_s : 0.050f, 0.005f, 0.50f);
+            int is_lift = 0;
             if (prev_ped >= 0.0f && st->tel.stale_pedal_s <= 0.8f) {
                 float inst_pr = asd_clamp((ped - prev_ped) / dt_p, -2000.0f, 2000.0f);
                 st->tel.pedal_rate = st->tel.pedal_rate * 0.30f + inst_pr * 0.70f;
@@ -437,19 +507,26 @@ void asd_dsp_feed_predictive(AsdDsp *st, float pedal_pct, float dt_pedal_s,
 
                 /* Predictive pedal lift-off pre-cut BEFORE torque even drops */
                 if (st->tel.pedal_rate < -180.0f || inst_pr < -240.0f || (prev_ped > 25.0f && ped < 4.0f)) {
-                    st->cut_hold_s = 0.085f;
-                    st->tel.cut_active = 1;
-                    if (st->tel.boost_bar > 0.55f || st->tel.load > 0.55f || prev_ped > 45.0f) {
-                        st->flutter_env = 1.0f;
-                    }
+                    is_lift = 1;
                 }
             } else {
                 st->tel.pedal_rate = 0.0f;
             }
             st->tel.pedal_pct = ped;
             st->tel.stale_pedal_s = 0.0f;
+
+            if (is_lift) {
+                st->cut_hold_s = 0.085f;
+                st->tel.cut_active = 1;
+                update_delta_model(st);
+                if (st->tel.boost_bar > 0.55f || st->tel.load > 0.55f || prev_ped > 45.0f) {
+                    float flt = asd_clamp((-st->tel.delta_boost_bar) * 1.0f + (-st->tel.delta_tq_nm / st->params.max_torque_nm) * 0.55f, 0.35f, 1.0f);
+                    if (flt > st->flutter_env) st->flutter_env = flt;
+                }
+            }
         }
     }
+    update_delta_model(st);
 }
 
 void asd_dsp_advance_stale(AsdDsp *st, float dt_s) {
@@ -459,6 +536,10 @@ void asd_dsp_advance_stale(AsdDsp *st, float dt_s) {
     st->tel.stale_torque_s = asd_clamp(st->tel.stale_torque_s + dt_s, 0.0f, 60.0f);
     st->tel.stale_pedal_s = asd_clamp(st->tel.stale_pedal_s + dt_s, 0.0f, 60.0f);
     st->tel.extrap_s = asd_clamp(st->tel.extrap_s + dt_s, 0.0f, 1.0f);
+    if (st->shift_thump_cooldown_s > 0.0f) {
+        st->shift_thump_cooldown_s -= dt_s;
+        if (st->shift_thump_cooldown_s < 0.0f) st->shift_thump_cooldown_s = 0.0f;
+    }
     if (st->cut_hold_s > 0.0f) {
         st->cut_hold_s -= dt_s;
         if (st->cut_hold_s <= 0.0f) {
@@ -527,10 +608,23 @@ static void render_block_internal(AsdDsp *st, float *mono_out, float *stereo_out
     float boost_alpha = 1.0f - asd_exp(-block_dt / 0.045f);
     st->smooth_boost += (raw_boost - st->smooth_boost) * boost_alpha;
 
+    /* Classify Req - Act DME delta phase */
+    update_delta_model(st);
+    float spool_effort = 0.0f;
+    if (engine_alive && st->tel.delta_phase == ASD_PHASE_SPOOL) {
+        float max_tq = st->params.max_torque_nm > 1.0f ? st->params.max_torque_nm : 400.0f;
+        float tq_def = asd_clamp(st->tel.delta_tq_nm / max_tq, 0.0f, 1.0f);
+        float bst_def = asd_clamp(st->tel.delta_boost_bar / 1.5f, 0.0f, 1.0f);
+        spool_effort = tq_def > bst_def ? tq_def : bst_def;
+    }
+
     /* Stem 1 ("Горб" / underseat subs) target */
     float b1_target = engine_alive ? (0.30f + 0.70f * asd_clamp(load_now * 1.15f, 0.0f, 1.0f)) : 0.0f;
     if (st->smooth_rpm < 700.0f) {
         b1_target *= asd_clamp((st->smooth_rpm - 420.0f) / 280.0f, 0.0f, 1.0f);
+    }
+    if (spool_effort > 0.0f) {
+        b1_target = asd_clamp(b1_target + 0.22f * spool_effort, 0.0f, 1.35f);
     }
 
     /* Stem 3 ("Яркий верх" / rear roof exhaust) target */
@@ -542,6 +636,9 @@ static void render_block_internal(AsdDsp *st, float *mono_out, float *stereo_out
         float rpm_n  = asd_clamp((st->smooth_rpm - sp->b2_rpm_thresh) / 2100.0f, 0.0f, 1.0f);
         b2_target = load_n * (0.28f + 0.72f * rpm_n);
         b2_target = b2_target * (0.65f + 0.35f * load_n) * mode_b2_mult;
+        if (spool_effort > 0.0f) {
+            b2_target *= (1.0f - 0.35f * spool_effort);
+        }
         b2_target = asd_clamp(b2_target, 0.0f, 1.35f);
     }
 
@@ -551,7 +648,7 @@ static void render_block_internal(AsdDsp *st, float *mono_out, float *stereo_out
         float rpm_spool = asd_clamp((st->smooth_rpm - 1150.0f) / 2200.0f, 0.0f, 1.0f);
         float spool = st->smooth_boost * (0.40f + 0.60f * rpm_spool);
         if (st->tel.cut_active) spool *= 0.28f;
-        turbo_target = asd_clamp(spool + st->tipin_pulse * 0.55f, 0.0f, 1.25f) * mode_turbo_mult;
+        turbo_target = asd_clamp(spool + st->tipin_pulse * 0.55f + 0.55f * spool_effort, 0.0f, 1.45f) * mode_turbo_mult;
     }
 
     /* Per-sample one-pole envelope coefficients */
@@ -564,6 +661,7 @@ static void render_block_internal(AsdDsp *st, float *mono_out, float *stereo_out
     float c_tb = 1.0f - asd_exp(-ASD_INV_SR / (turbo_target > st->env_turbo ? 0.055f : (fast_cut ? 0.080f : 0.160f)));
     float c_tip = 1.0f - asd_exp(-ASD_INV_SR / 0.140f);
     float c_flt = 1.0f - asd_exp(-ASD_INV_SR / 0.160f);
+    float c_thump = 1.0f - asd_exp(-ASD_INV_SR / 0.045f);
 
     /* Update dynamic filters once per block */
     float load_filt = asd_clamp(st->smooth_load, 0.0f, 1.0f);
@@ -585,11 +683,13 @@ static void render_block_internal(AsdDsp *st, float *mono_out, float *stereo_out
     bq_lpf(&st->b2_lpf2, st->b2_lpf_fc, 1.3065f);
 
     float turbo_hz_t = sp->turbo_base_hz + (sp->turbo_max_hz - sp->turbo_base_hz) * asd_clamp(0.65f * st->smooth_boost + 0.35f * rpm_filt, 0.0f, 1.0f);
+    turbo_hz_t += 350.0f * spool_effort;
     st->turbo_hz += (turbo_hz_t - st->turbo_hz) * f_a;
 
     const double dphase = (double)(st->smooth_rpm * (ASD_TWO_PI / (60.0f * ASD_SR)));
     const double dturb  = (double)(st->turbo_hz * (ASD_TWO_PI * ASD_INV_SR));
     const float dflt    = 16.0f * ASD_TWO_PI * ASD_INV_SR; /* ~16 Hz VTG flutter */
+    const float dthump  = 78.0f * ASD_TWO_PI * ASD_INV_SR; /* 78 Hz ZF 8HP shift-thump */
 
     const float b1_scale = sp->b1_gain * st->params.hump_gain;
     const float b2_scale = sp->b2_gain * st->params.high_gain;
@@ -610,6 +710,8 @@ static void render_block_internal(AsdDsp *st, float *mono_out, float *stereo_out
         st->env_turbo += (turbo_target - st->env_turbo) * c_tb;
         st->tipin_pulse -= st->tipin_pulse * c_tip;
         st->flutter_env -= st->flutter_env * c_flt;
+        st->shift_thump_env -= st->shift_thump_env * c_thump;
+        float thump = st->shift_thump_env * asd_sin(st->shift_thump_phase);
 
         float ph = (float)st->crank_phase;
         float s1 = 0.0f;
@@ -629,17 +731,17 @@ static void render_block_internal(AsdDsp *st, float *mono_out, float *stereo_out
         float pulse_mod = 0.55f + 0.45f * asd_sin(ph * 3.0f);
         s2 = asd_tanh(s2 * drive) + n_bp * (sp->b2_air_gain * pulse_mod * (0.35f + 0.65f * load_filt));
 
-        /* Stem 1: underseat subs body (45-220 Hz) */
+        /* Stem 1: underseat subs body (45-220 Hz) + ZF 8HP shift-thump */
         float body = bq_step(&st->b1_hpf, s1);
         body = bq_step(&st->b1_lpf1, body);
         body = bq_step(&st->b1_lpf2, body);
-        body *= st->env_b1 * b1_scale;
+        body = body * st->env_b1 * b1_scale + 0.26f * thump * st->params.hump_gain;
 
-        /* Stem 2: rear-door exhaust mid-lows (140-420 Hz, quieter) */
+        /* Stem 2: rear-door exhaust mid-lows (140-420 Hz, quieter) + shift-thump punch */
         float rd_src = s1 * 0.55f + s2 * 0.45f;
         float rd = bq_step(&st->rd_hpf, rd_src);
         rd = bq_step(&st->rd_lpf, rd);
-        rd *= (0.45f * st->env_b1 + 0.55f * st->env_b2) * rd_scale;
+        rd = rd * (0.45f * st->env_b1 + 0.55f * st->env_b2) * rd_scale + 0.30f * thump * st->params.rear_door_gain;
 
         /* Stem 3: rear roof/D-pillar exhaust highs (slow bloom, sharp cut) */
         float roof = bq_step(&st->b2_hpf, s2);
@@ -743,6 +845,8 @@ static void render_block_internal(AsdDsp *st, float *mono_out, float *stereo_out
         if (st->turbo_phase >= ASD_TWO_PI) st->turbo_phase -= ASD_TWO_PI;
         st->flutter_phase += dflt;
         if (st->flutter_phase >= ASD_TWO_PI) st->flutter_phase -= ASD_TWO_PI;
+        st->shift_thump_phase += dthump;
+        if (st->shift_thump_phase >= ASD_TWO_PI) st->shift_thump_phase -= ASD_TWO_PI;
     }
 
     st->last_peak = peak;

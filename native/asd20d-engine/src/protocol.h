@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-#define ASD20D_VERSION "0.2.0"
+#define ASD20D_VERSION "0.2.1"
 #define ASD20D_SOCKET_PATH "/run/asd20d/engine.sock"
 #define ASD20D_CARPLAY_MIX_SOCK "/run/mgu-equalizer-dsp/mix.sock"
 
@@ -47,6 +47,14 @@ enum AsdDriveMode {
     ASD_MODE_ECO        = 1,
     ASD_MODE_SPORT      = 2,
     ASD_MODE_SPORT_PLUS = 3
+};
+
+enum AsdDeltaPhase {
+    ASD_PHASE_IDLE      = 0,
+    ASD_PHASE_SPOOL     = 1,
+    ASD_PHASE_ON_TARGET = 2,
+    ASD_PHASE_SHIFT_CUT = 3,
+    ASD_PHASE_LIFT_OFF  = 4
 };
 
 #define ASD_FRESH_RPM    1u
@@ -109,7 +117,8 @@ typedef struct AsdSay {
     uint32_t mixed_blocks; /* 24..27 */
     uint8_t  cut_active;   /* 28:    1 while torque/pedal/shift cut is active */
     uint8_t  rear_pct;     /* 29:    0..100 Stem 2 rear door mid-low meter */
-    uint16_t pad2;         /* 30..31 */
+    uint8_t  delta_phase;  /* 30:    enum AsdDeltaPhase */
+    int8_t   delta_tq_pct; /* 31:    signed -100..+100 (T_req - T_act) / max_torque */
 } AsdSay;
 #pragma pack(pop)
 

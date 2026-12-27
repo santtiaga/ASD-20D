@@ -111,12 +111,14 @@ def recv_exact(s, n):
     return bytes(out)
 
 def parse_say(b):
-    magic, st, mode, rt, lvl, b1, b2, pcnt, turbo, ur, rpm, max_us, mixed, cut, rear, _pad2 = struct.unpack(
-        "<IBBBBBBBB I f I I B B H", b
+    magic, st, mode, rt, lvl, b1, b2, pcnt, turbo, ur, rpm, max_us, mixed, cut, rear, dphase, dtq = struct.unpack(
+        "<IBBBBBBBB I f I I B B B b", b
     )
     assert magic == SAY_MAGIC, f"bad magic {hex(magic)}"
+    assert 0 <= dphase <= 4, f"bad delta_phase {dphase}"
     return dict(state=st, mode=mode, rt=rt, level=lvl, b1=b1, b2=b2, presets=pcnt,
-                turbo=turbo, rear=rear, cut=cut, underruns=ur, rpm=rpm, max_us=max_us, mixed=mixed)
+                turbo=turbo, rear=rear, cut=cut, dphase=dphase, dtq=dtq, underruns=ur,
+                rpm=rpm, max_us=max_us, mixed=mixed)
 
 def drain_say(cli):
     last = None

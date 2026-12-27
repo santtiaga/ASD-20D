@@ -435,11 +435,54 @@ static void test_cpu_bench(void) {
           "CPU budget mono=%.1f us/blk, stereo=%.1f us/blk (< 300 us)", avg_m, avg_s);
 }
 
+static void test_delta_req_vs_actual(void) {
+    AsdDsp dsp;
+    AsdParams p;
+    /* 1) SPOOL: high pedal request while actual torque/boost still lag behind */
+    asd_dsp_init(&dsp);
+    p = dsp.params; p.preset = ASD_PRESET_B57_SPORT; p.volume = 0.70f; p.on = 1u;
+    asd_dsp_set_params(&dsp, &p);
+    asd_dsp_feed(&dsp, 2200.0f, 120.0f, 55.0f, 0.050f);
+    asd_dsp_feed_predictive(&dsp, 88.0f, 0.050f, 0.35f, 3, ASD_MODE_SPORT, 3u,
+                            ASD_FLAG2_PEDAL_FRESH | ASD_FLAG2_BOOST_FRESH);
+    CHECK(dsp.tel.delta_phase == ASD_PHASE_SPOOL && dsp.tel.delta_tq_nm > 100.0f,
+          "Delta SPOOL detected (phase=%u dtq=%.1f Nm)", dsp.tel.delta_phase, dsp.tel.delta_tq_nm);
+
+    /* 2) ON-TARGET: actual torque matches pedal request */
+    asd_dsp_feed(&dsp, 2600.0f, 355.0f, 70.0f, 0.050f);
+    asd_dsp_feed_predictive(&dsp, 88.0f, 0.050f, 1.75f, 3, ASD_MODE_SPORT, 3u,
+                            ASD_FLAG2_PEDAL_FRESH | ASD_FLAG2_BOOST_FRESH);
+    CHECK(dsp.tel.delta_phase == ASD_PHASE_ON_TARGET,
+          "Delta ON_TARGET detected (phase=%u dtq=%.1f Nm)", dsp.tel.delta_phase, dsp.tel.delta_tq_nm);
+
+    /* 3) SHIFT_CUT: foot stays planted (>45%) while ZF 8HP cuts torque -> shift_thump fires */
+    asd_dsp_feed(&dsp, 3600.0f, 380.0f, 92.0f, 0.050f);
+    asd_dsp_feed_predictive(&dsp, 90.0f, 0.050f, 1.80f, 3, ASD_MODE_SPORT, 3u,
+                            ASD_FLAG2_PEDAL_FRESH | ASD_FLAG2_BOOST_FRESH);
+    asd_dsp_feed_ex(&dsp, 3600.0f, 20.0f, 93.0f, 0.040f, 0.040f, ASD_FRESH_TORQUE);
+    CHECK(dsp.tel.delta_phase == ASD_PHASE_SHIFT_CUT && dsp.shift_thump_env > 0.5f,
+          "Delta SHIFT_CUT + shift_thump (phase=%u thump=%.2f)", dsp.tel.delta_phase, dsp.shift_thump_env);
+
+    /* 4) LIFT_OFF: pedal abruptly lifted from high boost -> flutter fires, NO shift_thump */
+    asd_dsp_init(&dsp);
+    asd_dsp_set_params(&dsp, &p);
+    asd_dsp_feed(&dsp, 3400.0f, 370.0f, 95.0f, 0.050f);
+    asd_dsp_feed_predictive(&dsp, 85.0f, 0.050f, 1.70f, 3, ASD_MODE_SPORT, 3u,
+                            ASD_FLAG2_PEDAL_FRESH | ASD_FLAG2_BOOST_FRESH);
+    asd_dsp_advance_stale(&dsp, 0.030f);
+    asd_dsp_feed_predictive(&dsp, 0.0f, 0.030f, 1.60f, 3, ASD_MODE_SPORT, 3u,
+                            ASD_FLAG2_PEDAL_FRESH | ASD_FLAG2_BOOST_FRESH);
+    CHECK(dsp.tel.delta_phase == ASD_PHASE_LIFT_OFF && dsp.flutter_env > 0.4f && dsp.shift_thump_env == 0.0f,
+          "Delta LIFT_OFF + flutter without thump (phase=%u flt=%.2f thump=%.2f)",
+          dsp.tel.delta_phase, dsp.flutter_env, dsp.shift_thump_env);
+}
+
 int main(void) {
     test_math();
     test_harmonics_b57_deep();
     test_band2_bloom_and_shift_cut();
     test_independent_rpm_torque_and_predictive();
+    test_delta_req_vs_actual();
     test_spatial_stems_and_51();
     test_mhev_stale_limiter_fuzz();
     test_cpu_bench();

@@ -1,6 +1,6 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// Binary Unix-socket client for native asd20d-engine v0.2.0 (Node 8 / ES2017 compatible).
+// Binary Unix-socket client for native asd20d-engine v0.2.1 (Node 8 / ES2017 compatible).
 const net = require('net');
 
 const DEFAULT_SOCKET = '/run/asd20d/engine.sock';
@@ -16,6 +16,14 @@ const STATE_NAMES = [
     'no_input',
     'stalled',
     'carplay_wait'
+];
+
+const DELTA_PHASE_NAMES = [
+    'IDLE',
+    'SPOOL',
+    'ON-TARGET',
+    'SHIFT CUT',
+    'LIFT-OFF'
 ];
 
 const FRESH_RPM = 1;
@@ -115,7 +123,10 @@ function parseSay(buf) {
         maxBlockUs: buf.readUInt32LE(20),
         mixedBlocks: buf.readUInt32LE(24),
         cutActive: buf.readUInt8(28) === 1,
-        rearPct: buf.readUInt8(29)
+        rearPct: buf.readUInt8(29),
+        deltaPhase: buf.readUInt8(30),
+        deltaPhaseName: DELTA_PHASE_NAMES[buf.readUInt8(30)] || 'IDLE',
+        deltaTqPct: buf.readInt8(31)
     };
 }
 
@@ -217,6 +228,7 @@ module.exports = {
     ASK_SIZE: ASK_SIZE,
     SAY_SIZE: SAY_SIZE,
     STATE_NAMES: STATE_NAMES,
+    DELTA_PHASE_NAMES: DELTA_PHASE_NAMES,
     FRESH_RPM: FRESH_RPM,
     FRESH_TORQUE: FRESH_TORQUE,
     FRESH_BOTH: FRESH_BOTH,

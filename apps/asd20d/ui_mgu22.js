@@ -1,6 +1,6 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// MGU22 (iDrive 8) 60 fps GPU + software fallback UI for ASD-20D v0.2.1.
+// MGU22 (iDrive 8) 60 fps GPU + software fallback UI for ASD-20D v0.2.2.
 // Built directly on the OEM visual system from santtiaga/25-IHKA
 // (mgu22_theme.js, mgu22_assets.js, scale_geometry.js).
 // Strict Node 8 / ES2017 compatible.
@@ -11,8 +11,11 @@ var TABS = [
     { id: 'sound',   icon: 'fan_filled',     shortLabel: 'Sound',   label: 'Sound Control' },
     { id: 'stage',   icon: 'air_dist',       shortLabel: 'Stage',   label: 'G31 SA688 Stage' },
     { id: 'signals', icon: 'vehicle_status', shortLabel: 'Signals', label: 'Predictive Signals' },
-    { id: 'debug',   icon: 'wrench',         shortLabel: 'Debug',   label: 'Diagnostics' }
+    { id: 'debug',   icon: 'wrench',         shortLabel: 'Debug',   label: 'Diagnostics' },
+    { id: 'probe',   icon: 'list_devices',   shortLabel: 'Probe',   label: 'Audio Bus Probe' }
 ];
+
+var PROBE_ROWS_PER_PAGE = 7;
 
 var OUTPUT_SHORT = ['24k Overlay', 'CarPlay Mix', '48k Logic 7'];
 var MODE_LABELS = ['COMFORT', 'ECO PRO', 'SPORT', 'SPORT+'];
@@ -340,13 +343,47 @@ function renderSignalsTab(cv, t, vm) {
     MGU22.drawFooterNotice(cv, t, 'Cut priority: 1) AcceleratorPedal lift -> 2) FES Torque drop -> 3) Upshift -> 4) RPM/Segeln', 'info');
 }
 
+function truncText(s, maxChars) {
+    var str = String(s === undefined || s === null ? '' : s).replace(/[\r\n\t]+/g, ' ');
+    var lim = maxChars > 3 ? maxChars : 4;
+    if (str.length <= lim) return str;
+    return str.slice(0, lim - 3) + '...';
+}
+
+function probeColor(t, status) {
+    if (status === 'ok') return t.ok;
+    if (status === 'warn') return t.warn;
+    if (status === 'accent') return t.accent;
+    return t.dim;
+}
+
+function drawProbeRow(cv, t, x, y, width, tag, text, status, rowIndex) {
+    if (rowIndex % 2 === 0) {
+        cv.fillRect(x - 6, y - 15, width + 12, 22, rgba('#ffffff', 0.025));
+    }
+    var tagCol = probeColor(t, status);
+    var tagStr = truncText(tag, 18);
+    cv.text(tagStr, x, y, 13, tagCol, { font: 'bold', spacing: 0.5 });
+
+    var maxTxtW = width - 218;
+    var detailStr = truncText(text, 96);
+    if (cv && typeof cv.textWidth === 'function') {
+        while (detailStr.length > 6 && cv.textWidth(detailStr, 14) > maxTxtW) {
+            detailStr = detailStr.slice(0, detailStr.length - 4) + '...';
+        }
+    }
+    var valCol = status === 'ok' ? t.textFocused : (status === 'warn' ? t.warn : (status === 'accent' ? t.text : t.dim));
+    cv.text(detailStr, x + 210, y, 14, valCol);
+    cv.fillRect(x, y + 7, width, 1, rgba(MGU22.SEMANTIC.drawerE1, 0.35));
+}
+
 function renderDebugTab(cv, t, vm, actions) {
     var p = MGU22.LAYOUT.panel;
     var innerX = p.x + p.padX;
     var width = p.w - p.padX * 2;
     var eng = vm.engine;
 
-    MGU22.drawSectionLabel(cv, t, innerX, 128, 'ASD-20D v0.2.1 ENGINE & AUDIO MANAGER DIAGNOSTICS');
+    MGU22.drawSectionLabel(cv, t, innerX, 128, 'ASD-20D v0.2.2 ENGINE & AUDIO MANAGER DIAGNOSTICS');
     var items = [
         ['Engine socket', vm.engineConnected ? 'connected' : ('offline ' + (vm.engineError || '')), vm.engineConnected],
         ['Backend & RT', OUTPUT_SHORT[vm.outputMode] + ' | SCHED_RR: ' + (eng && eng.realtime ? 'yes' : 'no'), !!(eng && eng.realtime)],
@@ -362,20 +399,92 @@ function renderDebugTab(cv, t, vm, actions) {
         y += 30;
     }
 
-    var tileScale = 1.5;
+    var tileScale = 1.32;
     var tileW = Math.round(162 * tileScale);
-    var tileGap = 40;
-    var tileY = 382;
-    var startX = p.x + Math.round((p.w - (2 * tileW + tileGap)) / 2);
+    var tileGap = 32;
+    var tileY = 372;
+    var startX = p.x + Math.round((p.w - (3 * tileW + 2 * tileGap)) / 2);
 
-    MGU22.drawClimateChromeTile(cv, t, startX, tileY,
+    MGU22.drawClimateChromeTile(cv, t, startX + 0 * (tileW + tileGap), tileY,
         'sync', 'REFRESH AM', '', false, t.accent,
         { scale: tileScale, key: 'btn_refresh', onClick: actions.refreshRoute });
-    MGU22.drawClimateChromeTile(cv, t, startX + tileW + tileGap, tileY,
+    MGU22.drawClimateChromeTile(cv, t, startX + 1 * (tileW + tileGap), tileY,
+        'list_devices', 'AUDIO PROBE', '', false, t.ok,
+        { scale: tileScale, key: 'btn_open_probe', onClick: actions.openAndRunProbe });
+    MGU22.drawClimateChromeTile(cv, t, startX + 2 * (tileW + tileGap), tileY,
         'warning', 'RESET AUDIO', '', false, t.warn,
         { scale: tileScale, key: 'btn_reset', onClick: actions.resetDefaults });
 
     MGU22.drawFooterNotice(cv, t, 'Optional: HSFZ/DoIP (169.254.x.x:6801) noted in docs/RESEARCH.md for future direct ECU polling', 'info');
+}
+
+function renderProbeTab(cv, t, vm, actions) {
+    var p = MGU22.LAYOUT.panel;
+    var innerX = p.x + p.padX;
+    var width = p.w - p.padX * 2;
+    var pages = Array.isArray(vm.probePages) ? vm.probePages : [];
+    var sections = Array.isArray(vm.probeSections) ? vm.probeSections : [];
+    var totalPages = pages.length;
+    var curIdx = totalPages > 0 ? clamp(vm.probePageIdx || 0, 0, totalPages - 1) : 0;
+    var curPage = totalPages > 0 ? pages[curIdx] : null;
+
+    if (vm.probeBusy) {
+        MGU22.drawSectionLabel(cv, t, innerX, 128, 'SCANNING /dev/shm, /proc, ALSA & AUDIOMANAGER...');
+        drawProbeRow(cv, t, innerX, 158, width, 'RUNNING', 'Read-only metadata scan in progress (no PCM opened, audio undisturbed)...', 'accent', 0);
+    } else if (!vm.probeHasReport || !curPage) {
+        MGU22.drawSectionLabel(cv, t, innerX, 128, 'READ-ONLY MGU AUDIO BUS PROBE (ZERO AUDIO INTERRUPTION)');
+        var infoRows = [
+            { tag: 'AVB / SHM', text: 'Lists /dev/shm/avb_* and smartx_* metadata (uid/gid/mode/size, no PCM open)', status: 'accent' },
+            { tag: '5.1 CHECK', text: 'Checks for COMBINED_STEREO_MULTICHANNEL (8ch) and AVB MULTICHANNEL streams', status: 'ok' },
+            { tag: 'AM GRAPH', text: 'Reads all AudioManager MainSinks, MainSources & active routes (read-only)', status: 'accent' },
+            { tag: 'ALSA / CFG', text: 'Lists audio daemons, ALSA cards/hw_params & /usr/share/audiomanager configs', status: 'dim' },
+            { tag: 'JSON DUMP', text: 'Saves full report to dataDir/asd20d-audio-probe.json (mode 0600)', status: 'dim' }
+        ];
+        if (vm.probeError) {
+            infoRows.push({ tag: 'ERROR', text: truncText(vm.probeError, 90), status: 'warn' });
+        }
+        var iy = 158;
+        for (var j = 0; j < infoRows.length; j++) {
+            drawProbeRow(cv, t, innerX, iy, width, infoRows[j].tag, infoRows[j].text, infoRows[j].status, j);
+            iy += 30;
+        }
+    } else {
+        var hdr = 'AUDIO PROBE · ' + curPage.section + (vm.probeAt ? ('  (' + vm.probeAt + ')') : '');
+        MGU22.drawSectionLabel(cv, t, innerX, 128, hdr);
+        cv.text('PAGE ' + (curPage.pageIndex + 1) + ' / ' + curPage.totalPages,
+            innerX + width, 128, 13, t.textFocused, { align: 'right', font: 'bold', spacing: 0.7 });
+
+        var py = 158;
+        var rows = curPage.rows || [];
+        for (var k = 0; k < rows.length && k < PROBE_ROWS_PER_PAGE; k++) {
+            var r = rows[k];
+            drawProbeRow(cv, t, innerX, py, width, r.tag, r.text, r.status, k);
+            py += 30;
+        }
+    }
+
+    cv.fillRect(innerX, 366, width, 1, rgba(MGU22.SEMANTIC.drawerE1, 0.42));
+    var tileScale = 1.5;
+    var tileW = Math.round(162 * tileScale);
+    var tileGap = 40;
+    var tileY = 386;
+    var startX = p.x + Math.round((p.w - (4 * tileW + 3 * tileGap)) / 2);
+    var pageSub = totalPages > 0 ? ('PG ' + (curIdx + 1) + '/' + totalPages) : '--';
+    var secSub = curPage ? curPage.section : '--';
+
+    MGU22.drawClimateChromeTile(cv, t, startX + 0 * (tileW + tileGap), tileY,
+        'sync', 'RUN PROBE', vm.probeBusy ? 'SCANNING' : (vm.probeHasReport ? 'RE-SCAN' : 'START'),
+        !!vm.probeBusy, t.ok,
+        { scale: tileScale, key: 'btn_probe_run', onClick: actions.runAudioProbe, targetOpts: { first: true } });
+    MGU22.drawClimateChromeTile(cv, t, startX + 1 * (tileW + tileGap), tileY,
+        'arrow_up', 'PREV PAGE', pageSub, false, t.accent,
+        { scale: tileScale, key: 'btn_probe_prev', disabled: totalPages <= 1, onClick: actions.prevProbePage });
+    MGU22.drawClimateChromeTile(cv, t, startX + 2 * (tileW + tileGap), tileY,
+        'arrow_down', 'NEXT PAGE', pageSub, false, t.accent,
+        { scale: tileScale, key: 'btn_probe_next', disabled: totalPages <= 1, onClick: actions.nextProbePage });
+    MGU22.drawClimateChromeTile(cv, t, startX + 3 * (tileW + tileGap), tileY,
+        'list_devices', 'SECTION', secSub, false, t.warn,
+        { scale: tileScale, key: 'btn_probe_sec', disabled: sections.length <= 1, onClick: actions.nextProbeSection });
 }
 
 function render(cv, kitTheme, vm, actions) {
@@ -389,11 +498,13 @@ function render(cv, kitTheme, vm, actions) {
     if (vm.page === 0) renderSoundTab(cv, t, vm, actions);
     else if (vm.page === 1) renderStageTab(cv, t, vm, actions);
     else if (vm.page === 2) renderSignalsTab(cv, t, vm);
-    else renderDebugTab(cv, t, vm, actions);
+    else if (vm.page === 3) renderDebugTab(cv, t, vm, actions);
+    else renderProbeTab(cv, t, vm, actions);
 }
 
 module.exports = {
     TABS: TABS,
+    PROBE_ROWS_PER_PAGE: PROBE_ROWS_PER_PAGE,
     VOL_RECT: VOL_RECT,
     VOLUME_STEPS: VOLUME_STEPS,
     OUTPUT_SHORT: OUTPUT_SHORT,

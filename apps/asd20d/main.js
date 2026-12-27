@@ -1,12 +1,13 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// ASD 20d v0.2.1 — iDrive 7 OAP app with MGU22 (ID8) 60 fps UI for BMW
+// ASD 20d v0.2.2 — iDrive 7 OAP app with MGU22 (ID8) 60 fps UI for BMW
 // G31/G30 LCI 520d (B47D20 MHEV + ZF 8HP + SA688 Harman Kardon).
 // Strict Node 8 / ES2017 compatible.
 var clientMod = require('./client');
 var routeMod = require('./route');
 var bus = require('./signals_bus');
 var uiMgu22 = require('./ui_mgu22');
+var audioProbeMod = require('./audio_probe');
 
 var EngineClient = clientMod.EngineClient;
 var OverlayRoute = routeMod.OverlayRoute;
@@ -106,6 +107,13 @@ function createController(ctx, deps) {
     var lastEngine = null;
     var lastPromptCheckAt = 0;
     var tickTimer = null;
+
+    var probeBusy = false;
+    var probeReport = null;
+    var probePages = [];
+    var probeSections = [];
+    var probePageIdx = 0;
+    var probeError = '';
 
     function nowMs() { return Date.now(); }
 
@@ -303,7 +311,14 @@ function createController(ctx, deps) {
             routeState: route.state,
             routeWhy: route.why,
             activeSources: route.lastActiveOther,
-            signalRows: signalRows
+            signalRows: signalRows,
+            probeBusy: probeBusy,
+            probeError: probeError,
+            probeAt: probeReport ? probeReport.atShort : '',
+            probePageIdx: probePageIdx,
+            probePages: probePages,
+            probeSections: probeSections,
+            probeHasReport: !!probeReport
         };
     }
 
@@ -376,6 +391,58 @@ function createController(ctx, deps) {
         cycleCut: function () { return cycleArray('high_release', CUT_STEPS); },
         refreshRoute: function () {
             return route.inspect().catch(function () {}).then(render);
+        },
+        runAudioProbe: function () {
+            if (probeBusy) return Promise.resolve();
+            probeBusy = true;
+            probeError = '';
+            render();
+            var opts = Object.assign({
+                route: route,
+                signals: signals,
+                dataDir: ctx.dataDir
+            }, d.probeOpts || {});
+            return audioProbeMod.runAudioProbe(opts).then(function (rep) {
+                probeReport = rep;
+                var built = audioProbeMod.buildProbePages(rep, uiMgu22.PROBE_ROWS_PER_PAGE);
+                probePages = built.pages;
+                probeSections = built.sections;
+                probePageIdx = 0;
+                probeBusy = false;
+                return render();
+            }, function (err) {
+                probeError = err && err.message ? err.message : String(err);
+                probeBusy = false;
+                return render();
+            });
+        },
+        openAndRunProbe: function () {
+            page = 4;
+            volEditing = false;
+            return actions.runAudioProbe();
+        },
+        prevProbePage: function () {
+            if (probePages.length > 0) {
+                probePageIdx = (probePageIdx - 1 + probePages.length) % probePages.length;
+            }
+            return render();
+        },
+        nextProbePage: function () {
+            if (probePages.length > 0) {
+                probePageIdx = (probePageIdx + 1) % probePages.length;
+            }
+            return render();
+        },
+        nextProbeSection: function () {
+            if (probeSections.length > 0 && probePages.length > 0) {
+                var curSec = probePages[probePageIdx] ? probePages[probePageIdx].section : '';
+                var idx = 0;
+                for (var i = 0; i < probeSections.length; i++) {
+                    if (probeSections[i].name === curSec) { idx = i; break; }
+                }
+                probePageIdx = probeSections[(idx + 1) % probeSections.length].startPage;
+            }
+            return render();
         },
         resetDefaults: function () {
             settings.set('volume', 55);

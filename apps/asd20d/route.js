@@ -169,6 +169,100 @@ OverlayRoute.prototype.inspect = function () {
     });
 };
 
+function availText(a) {
+    if (a === undefined || a === null) return '?';
+    if (typeof a === 'object') {
+        return a.availability !== undefined ? String(a.availability) : '?';
+    }
+    return String(a);
+}
+
+OverlayRoute.prototype.inspectAll = function () {
+    var self = this;
+    var errors = [];
+    return this._ensureProxy().then(function (p) {
+        function safeCall(method) {
+            return self.signals.call(p, method, {}, CALL_TIMEOUT_MS).then(function (res) {
+                return res;
+            }, function (err) {
+                errors.push(method + ': ' + (err && err.message ? err.message : String(err)));
+                return null;
+            });
+        }
+        return Promise.all([
+            safeCall('getListMainSinks'),
+            safeCall('getListMainSources'),
+            safeCall('getListMainConnections')
+        ]);
+    }).then(function (res) {
+        var rawSinks = res[0] ? extractList(res[0]) : [];
+        var rawSources = res[1] ? extractList(res[1]) : [];
+        var rawConns = res[2] ? extractList(res[2]) : [];
+
+        var sinkMap = {};
+        var sinks = [];
+        for (var i = 0; i < rawSinks.length; i++) {
+            var sk = rawSinks[i];
+            if (!sk || sk.sinkID === undefined) continue;
+            var srec = {
+                sinkID: Number(sk.sinkID),
+                name: String(sk.name || sk.sinkID),
+                volume: sk.volume !== undefined ? sk.volume : '?',
+                availability: availText(sk.availability)
+            };
+            sinkMap[srec.sinkID] = srec.name;
+            sinks.push(srec);
+        }
+
+        var srcMap = {};
+        var sources = [];
+        for (var j = 0; j < rawSources.length; j++) {
+            var sr = rawSources[j];
+            if (!sr || sr.sourceID === undefined) continue;
+            var srRec = {
+                sourceID: Number(sr.sourceID),
+                name: String(sr.name || sr.sourceID),
+                availability: availText(sr.availability)
+            };
+            srcMap[srRec.sourceID] = srRec.name;
+            sources.push(srRec);
+        }
+
+        var connections = [];
+        for (var k = 0; k < rawConns.length; k++) {
+            var c = rawConns[k];
+            if (!c) continue;
+            var cid = connIdOf(c);
+            var srcId = c.sourceID !== undefined ? Number(c.sourceID) : -1;
+            var snkId = c.sinkID !== undefined ? Number(c.sinkID) : -1;
+            connections.push({
+                id: cid,
+                sourceID: srcId,
+                sourceName: srcMap[srcId] || String(srcId),
+                sinkID: snkId,
+                sinkName: sinkMap[snkId] || String(snkId),
+                state: c.connectionState !== undefined ? String(c.connectionState) : '?'
+            });
+        }
+
+        return {
+            available: !!(res[0] || res[1] || res[2]),
+            sinks: sinks,
+            sources: sources,
+            connections: connections,
+            errors: errors
+        };
+    }, function (err) {
+        return {
+            available: false,
+            sinks: [],
+            sources: [],
+            connections: [],
+            errors: [err && err.message ? err.message : String(err)]
+        };
+    });
+};
+
 OverlayRoute.prototype.connect = function (sourceId) {
     var self = this;
     var targetSrc = sourceId === STEREO_SOURCE_ID ? STEREO_SOURCE_ID : OVERLAY_SOURCE_ID;

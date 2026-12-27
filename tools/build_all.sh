@@ -29,7 +29,7 @@ const tgz = path.join(root, 'apps/asd20d/prebuilt', app.id + '@' + app.version +
 const digest = (b) => crypto.createHash('sha256').update(b).digest('hex');
 
 const srcFiles = [
-    'app.json', 'client.js', 'route.js', 'main.js',
+    'app.json', 'audio_probe.js', 'client.js', 'route.js', 'main.js',
     'signals_bus.js', 'ui_mgu22.js', 'mgu22_theme.js',
     'mgu22_assets.js', 'scale_geometry.js', 'icon.png'
 ];

@@ -501,26 +501,30 @@ static int mode_probe_smartx(void) {
     int found = 0;
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL) {
-        if (strncmp(ent->d_name, "smartx_", 7) != 0) continue;
-        if (!strstr(ent->d_name, "_connection")) continue;
+        const char *tag = NULL;
+        if (strncmp(ent->d_name, "smartx_", 7) == 0) tag = "smartx";
+        else if (strncmp(ent->d_name, "avb_", 4) == 0) tag = "avb";
+        else continue;
+        if (!strstr(ent->d_name, "_connection") && !strstr(ent->d_name, "_ringbuffer")) continue;
         char full[512];
         int n = snprintf(full, sizeof(full), "%s/%s", dir_path, ent->d_name);
         if (n < 0 || n >= (int)sizeof(full)) continue;
         struct stat st;
         if (syscall(SYS_stat, full, &st) == 0) {
-            printf("smartx=%s uid=%lu gid=%lu mode=0%o size=%lu\n",
+            printf("%s=%s uid=%lu gid=%lu mode=0%o size=%lu\n",
+                   tag,
                    ent->d_name,
                    (unsigned long)st.st_uid,
                    (unsigned long)st.st_gid,
                    (unsigned)(st.st_mode & 0777u),
                    (unsigned long)st.st_size);
         } else {
-            printf("smartx=%s stat_err=%s\n", ent->d_name, strerror(errno));
+            printf("%s=%s stat_err=%s\n", tag, ent->d_name, strerror(errno));
         }
         found++;
     }
     closedir(d);
-    printf("probe-smartx: found %d SmartX endpoint(s)\n", found);
+    printf("probe-smartx: found %d SmartX/AVB endpoint(s)\n", found);
     return 0;
 }
 

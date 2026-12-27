@@ -1,11 +1,12 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// Node test suite for ASD-20D v0.2.0:
+// Node test suite for ASD-20D v0.2.2:
 //   - client.js 48B/32B binary protocol + 4-stem meters + predictive flags2
 //   - signals_bus.js exact BMW SOME/IP decoders + PedalGuard jump rejection
 //   - route.js OAPGenericOverlay + CarLifeMedia (refuses busy front sink) + prompt detect
-//   - main.js controller (sticky-zero FES guard, pedal tip-in/lift, drive mode theme, mute)
-//   - ui_mgu22.js rendering all 4 tabs through BOTH kit Recorder (GPU) & Canvas (SW)
+//   - audio_probe.js read-only AVB/SmartX/AM scan, pagination & JSON export
+//   - main.js controller (sticky-zero FES guard, pedal tip-in/lift, drive mode theme, mute, probe)
+//   - ui_mgu22.js rendering all 5 tabs through BOTH kit Recorder (GPU) & Canvas (SW)
 //   - mgu-repo.json schema: 1 integrity (with idrive7-renderd & mgu-inputgate tools)
 //   - Strict Node 8 / ES2017 syntax audit across ALL apps/asd20d/*.js
 
@@ -21,6 +22,7 @@ const APP_DIR = path.join(ROOT, 'apps', 'asd20d');
 const client = require(path.join(APP_DIR, 'client.js'));
 const bus = require(path.join(APP_DIR, 'signals_bus.js'));
 const { OverlayRoute, OVERLAY_SOURCE_ID, STEREO_SOURCE_ID, FRONT_SINK_ID, isPromptSourceName } = require(path.join(APP_DIR, 'route.js'));
+const audioProbe = require(path.join(APP_DIR, 'audio_probe.js'));
 const { createController } = require(path.join(APP_DIR, 'main.js'));
 const uiMgu22 = require(path.join(APP_DIR, 'ui_mgu22.js'));
 const { Recorder } = require(path.join(ROOT, 'kit', 'runtime', 'record.js'));
@@ -176,58 +178,202 @@ test('route.js overlay, stereo busy-sink refusal, prompt detection, never sets v
     }
 });
 
-test('main.js controller sticky-zero FES guard, drive mode theme, mute, and actions', async () => {
-    const store = {
-        theme: 'ice', preset: 0, output_mode: 0, volume: 60,
-        hump_pct: 100, high_pct: 100, spatial_rear_pct: 100,
-        rear_door_pct: 60, turbo_right_pct: 85, logic7_matrix: true,
-        auto_drive_mode: true, high_attack: 300, high_release: 50, max_torque: 400
+function makeMockProbeRoot(baseDir) {
+    const mk = (rel) => fs.mkdirSync(path.join(baseDir, rel), { recursive: true });
+    const wr = (rel, content) => {
+        const p = path.join(baseDir, rel);
+        fs.mkdirSync(path.dirname(p), { recursive: true });
+        fs.writeFileSync(p, content);
     };
-    const sent = [];
-    const settings = {
-        get: (k) => store[k],
-        set: (k, v) => { store[k] = v; },
-        onChange: () => {}
-    };
-    const signals = makeMockSignals();
-    const fakeEngine = { connected: true, lastError: '', start: () => {}, send: (a) => { sent.push(a); return true; }, close: () => {} };
-    const fakeRoute = {
-        ownedId: 0, ownedSource: 0, busy: false, state: 'idle', why: '', lastActiveOther: '', activePrompt: '',
-        recoverStale: async () => {}, connect: async () => true, disconnect: async () => true,
-        inspect: async () => ({ sources: [], connections: [], activeNames: [] })
-    };
-    const ctrl = createController(
-        { ui: { onClick() {}, image() { return Promise.resolve(); } }, settings, log: { info() {}, warn() {} }, signals, dataDir: os.tmpdir(), canvas: () => new Recorder(1600, 520) },
-        { engine: fakeEngine, route: fakeRoute }
-    );
-    await ctrl.start();
+    mk('dev/shm');
+    wr('dev/shm/avb_MGU_GW_2_SINK_CF_48_MULTICHANNEL_p_ringbuffer', Buffer.alloc(16384));
+    wr('dev/shm/avb_MGU_GW_2_SINK_CF_48_STEREO_p_ringbuffer', Buffer.alloc(8192));
+    wr('dev/shm/smartx_MediaSink_AudioOut_Front_CF_48_COMBINED_STEREO_MULTICHANNEL_p_connection', 'c');
+    wr('dev/shm/smartx_Media_Overlay_Converter_Source_CF_24_MONO_p_connection', 'c');
+    wr('dev/shm/smartx_CarLifeMedia_CF_48_STEREO_p_connection', 'c');
+    for (let i = 0; i < 12; i++) {
+        wr('dev/shm/smartx_ExtraEndpoint_' + i + '_p_connection', 'c');
+    }
+    wr('usr/lib/libasound.so.2', 'so');
+    wr('usr/lib/alsa-lib/libasound_module_pcm_smartx.so', 'so');
+    wr('usr/share/audiomanager/custom.xml', '<am/>');
+    wr('etc/mediaconfig/audio.cfg', 'cfg');
+    wr('etc/alsa/conf.d/50-smartx.conf', 'pcm');
+    wr('usr/share/alsa/alsa.conf.d/99-mgu.conf', 'pcm');
+    wr('proc/100/comm', 'AudioManager\n');
+    wr('proc/101/comm', 'avb_streamhandl\n');
+    wr('proc/102/comm', 'AlsaRoutingAdap\n');
+    wr('proc/asound/cards', ' 0 [SmartX         ]: smartx - SmartX Audio\n');
+    wr('proc/asound/pcm', '00-00: SmartX Playback : playback 8\n');
+    wr('proc/asound/card0/pcm0p/sub0/hw_params', 'access: RW_INTERLEAVED\nformat: S16_LE\nchannels: 8\nrate: 48000 (48000/1)\n');
+}
 
-    // Sticky-zero FES does NOT disable accel fallback
-    signals.watchers['de.bmw.infotainment.drivingexcitement.FES'].statusActualValueTorque2({ actualValueTorqueCrankshaft: 2047 }); // 0.0 Nm
-    assert.equal(ctrl.getState().torqueLive, false);
-    signals.watchers['de.bmw.infotainment.vehicle.CDS2'].statusLongitudinalAccelerationMassCenter({ longitudinalAccelerationCentreOfGravity: 33500 }); // +2 m/s^2
-    assert.equal(ctrl.getState().torqueLive, false);
-    assert.ok(sent[sent.length - 1].torqueNm >= 160);
+test('audio_probe.js read-only scan, 5.1/AVB detection, pagination, and JSON export', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'asd20d_probe_root_'));
+    const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'asd20d_probe_data_'));
+    try {
+        makeMockProbeRoot(tmpRoot);
+        const signals = makeMockSignals({
+            getListMainSinks: () => ({ listMainSinks: [
+                { sinkID: FRONT_SINK_ID, name: 'MediaSink_Front', volume: 50, availability: 1 }
+            ]}),
+            getListMainSources: () => ({ listMainSources: [
+                { sourceID: OVERLAY_SOURCE_ID, name: 'OAPGenericOverlay', availability: 1 },
+                { sourceID: 1046, name: 'OAPGenericMedia', availability: 1 },
+                { sourceID: STEREO_SOURCE_ID, name: 'CarLifeMedia', availability: 1 }
+            ]}),
+            getListMainConnections: () => ({ listMainConnections: [
+                { mainConnectionID: 7, sourceID: STEREO_SOURCE_ID, sinkID: FRONT_SINK_ID, connectionState: 2 }
+            ]})
+        });
+        const route = new OverlayRoute({ signals, dataDir: tmpData });
+        const report = await audioProbe.runAudioProbe({ root: tmpRoot, route, dataDir: tmpData });
 
-    // Real FES torque activates FES live mode
-    signals.watchers['de.bmw.infotainment.drivingexcitement.FES'].statusActualValueTorque2({ actualValueTorqueCrankshaft: 2727 }); // 340 Nm
-    assert.equal(ctrl.getState().torqueLive, true);
-    assert.equal(sent[sent.length - 1].torqueNm, 340);
+        // Must never call connect, disconnect, or setVolume
+        for (const c of signals.calls) {
+            assert.equal(/^(connect|disconnect)$/i.test(c.method), false);
+            assert.equal(c.method.toLowerCase().includes('volume'), false);
+        }
 
-    // Drive mode SPORT switches resolved theme to m_red
-    signals.watchers['de.bmw.infotainment.drivingexcitement.FES'].statusFESVehicleDynamicSwitchHMI({ actualValueModeDrivingExperience: 'SPORT' });
-    assert.equal(ctrl.buildViewModel().themeKey, 'm_red');
+        assert.equal(report.hasCombined8ch, true);
+        assert.equal(report.hasAvbMulti, true);
+        assert.equal(report.hasAvbStereo, true);
+        assert.equal(report.hasOverlay, true);
+        assert.equal(report.hasCarLife, true);
+        assert.equal(report.avbCount, 2);
+        assert.equal(report.smartxCount, 15);
+        assert.ok(report.daemons.includes('AudioManager'));
+        assert.ok(report.daemons.includes('avb_streamhandl'));
+        assert.equal(report.alsa.alsaLib, true);
+        assert.equal(report.alsa.smartxLib, true);
+        assert.equal(report.alsa.activeHw.length, 1);
+        assert.equal(report.alsa.activeHw[0].channels, 8);
+        assert.equal(report.am.available, true);
+        assert.equal(report.am.sinks.length, 1);
+        assert.equal(report.am.sources.length, 3);
+        assert.equal(report.am.connections.length, 1);
 
-    // Reverse gear mutes output
-    signals.watchers['de.bmw.infrastructure.VehicleInformation'].statusGearboxDrive({ statusActualGearDrive: 'R' });
-    ctrl.actions.toggleSound();
-    assert.equal(ctrl.buildAsk(0, 0.05, 0, 0, 0).on, false);
-    assert.equal(ctrl.buildViewModel().muteReason, 'reverse');
+        // JSON export written atomically
+        const jsonPath = path.join(tmpData, audioProbe.REPORT_FILE);
+        assert.equal(report.savedPath, jsonPath);
+        assert.equal(fs.existsSync(jsonPath), true);
+        const saved = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+        assert.equal(saved.hasCombined8ch, true);
 
-    await ctrl.stop();
+        // Pagination check
+        const built = audioProbe.buildProbePages(report, uiMgu22.PROBE_ROWS_PER_PAGE);
+        assert.ok(built.pages.length >= 5, `expected >= 5 pages, got ${built.pages.length}`);
+        assert.equal(built.sections.length, 4);
+        assert.equal(built.pages[0].section, 'SUMMARY');
+        assert.equal(built.pages[0].rows.length, 7);
+        for (const pg of built.pages) {
+            assert.ok(pg.rows.length <= uiMgu22.PROBE_ROWS_PER_PAGE);
+            assert.equal(pg.totalPages, built.pages.length);
+        }
+    } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+        fs.rmSync(tmpData, { recursive: true, force: true });
+    }
 });
 
-test('ui_mgu22.js renders all 4 tabs on both GPU Recorder (OP.GLYPHS, zero M.IMAGE) and software Canvas', () => {
+test('main.js controller sticky-zero FES guard, drive mode theme, mute, and actions', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'asd20d_ctrl_root_'));
+    const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'asd20d_ctrl_data_'));
+    try {
+        makeMockProbeRoot(tmpRoot);
+        const store = {
+            theme: 'ice', preset: 0, output_mode: 0, volume: 60,
+            hump_pct: 100, high_pct: 100, spatial_rear_pct: 100,
+            rear_door_pct: 60, turbo_right_pct: 85, logic7_matrix: true,
+            auto_drive_mode: true, high_attack: 300, high_release: 50, max_torque: 400
+        };
+        const sent = [];
+        const settings = {
+            get: (k) => store[k],
+            set: (k, v) => { store[k] = v; },
+            onChange: () => {}
+        };
+        const signals = makeMockSignals();
+        const fakeEngine = { connected: true, lastError: '', start: () => {}, send: (a) => { sent.push(a); return true; }, close: () => {} };
+        const fakeRoute = {
+            ownedId: 0, ownedSource: 0, busy: false, state: 'idle', why: '', lastActiveOther: '', activePrompt: '',
+            recoverStale: async () => {}, connect: async () => true, disconnect: async () => true,
+            inspect: async () => ({ sources: [], connections: [], activeNames: [] }),
+            inspectAll: async () => ({ available: true, sinks: [{ sinkID: FRONT_SINK_ID, name: 'MediaSink_Front', volume: 40, availability: 1 }], sources: [{ sourceID: OVERLAY_SOURCE_ID, name: 'OAPGenericOverlay', availability: 1 }], connections: [], errors: [] })
+        };
+        const ctrl = createController(
+            { ui: { onClick() {}, image() { return Promise.resolve(); } }, settings, log: { info() {}, warn() {} }, signals, dataDir: tmpData, canvas: () => new Recorder(1600, 520) },
+            { engine: fakeEngine, route: fakeRoute, probeOpts: { root: tmpRoot } }
+        );
+        await ctrl.start();
+
+        // Sticky-zero FES does NOT disable accel fallback
+        signals.watchers['de.bmw.infotainment.drivingexcitement.FES'].statusActualValueTorque2({ actualValueTorqueCrankshaft: 2047 }); // 0.0 Nm
+        assert.equal(ctrl.getState().torqueLive, false);
+        signals.watchers['de.bmw.infotainment.vehicle.CDS2'].statusLongitudinalAccelerationMassCenter({ longitudinalAccelerationCentreOfGravity: 33500 }); // +2 m/s^2
+        assert.equal(ctrl.getState().torqueLive, false);
+        assert.ok(sent[sent.length - 1].torqueNm >= 160);
+
+        // Real FES torque activates FES live mode
+        signals.watchers['de.bmw.infotainment.drivingexcitement.FES'].statusActualValueTorque2({ actualValueTorqueCrankshaft: 2727 }); // 340 Nm
+        assert.equal(ctrl.getState().torqueLive, true);
+        assert.equal(sent[sent.length - 1].torqueNm, 340);
+
+        // Drive mode SPORT switches resolved theme to m_red
+        signals.watchers['de.bmw.infotainment.drivingexcitement.FES'].statusFESVehicleDynamicSwitchHMI({ actualValueModeDrivingExperience: 'SPORT' });
+        assert.equal(ctrl.buildViewModel().themeKey, 'm_red');
+
+        // Reverse gear mutes output
+        signals.watchers['de.bmw.infrastructure.VehicleInformation'].statusGearboxDrive({ statusActualGearDrive: 'R' });
+        ctrl.actions.toggleSound();
+        assert.equal(ctrl.buildAsk(0, 0.05, 0, 0, 0).on, false);
+        assert.equal(ctrl.buildViewModel().muteReason, 'reverse');
+
+        // Open and run Audio Bus Probe + pagination + section jump
+        await ctrl.actions.openAndRunProbe();
+        let vm = ctrl.buildViewModel();
+        assert.equal(vm.page, 4);
+        assert.equal(vm.probeHasReport, true);
+        assert.equal(vm.probePageIdx, 0);
+        assert.ok(vm.probePages.length >= 5);
+        ctrl.actions.nextProbePage();
+        assert.equal(ctrl.buildViewModel().probePageIdx, 1);
+        ctrl.actions.prevProbePage();
+        assert.equal(ctrl.buildViewModel().probePageIdx, 0);
+        ctrl.actions.nextProbeSection();
+        assert.equal(ctrl.buildViewModel().probePages[ctrl.buildViewModel().probePageIdx].section, 'AVB / SHM');
+
+        await ctrl.stop();
+    } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+        fs.rmSync(tmpData, { recursive: true, force: true });
+    }
+});
+
+test('ui_mgu22.js renders all 5 tabs on both GPU Recorder (OP.GLYPHS, zero M.IMAGE) and software Canvas', () => {
+    const longEndpoint = 'MediaSink_AudioOut_Front_CF_48_COMBINED_STEREO_MULTICHANNEL_VERY_LONG_NAME_TEST_123456';
+    const probeReport = {
+        atShort: '12:34:56',
+        hasCombined8ch: true,
+        combinedEndpoint: { gid: 1001, mode: '660' },
+        hasAvbMulti: true,
+        hasAvbStereo: true,
+        hasOverlay: true,
+        hasCarLife: true,
+        hasCarPlay: false,
+        avbCount: 2,
+        smartxCount: 12,
+        endpoints: [
+            { kind: 'AVB', name: 'MGU_GW_2_SINK_CF_48_MULTICHANNEL_p', dir: 'PLAY', gid: 1001, mode: '660', ringBytes: 16384 },
+            { kind: 'SMARTX', name: longEndpoint, dir: 'PLAY', gid: 1001, mode: '660', ringBytes: 0 }
+        ],
+        daemons: ['AudioManager', 'avb_streamhandl', 'AlsaRoutingAdap'],
+        alsa: { alsaLib: true, smartxLib: true, configDirs: {}, cards: ['0 SmartX'], pcm: ['00-00 SmartX'], activeHw: [] },
+        am: { available: true, sinks: [{ sinkID: 1024, name: 'MediaSink_Front', volume: 50, availability: 1 }], sources: [{ sourceID: 1048, name: 'OAPGenericOverlay', availability: 1 }], connections: [], errors: [] },
+        savedPath: '/tmp/asd20d-audio-probe.json'
+    };
+    const builtProbe = audioProbe.buildProbePages(probeReport, uiMgu22.PROBE_ROWS_PER_PAGE);
+
     const baseVm = {
         page: 0, themeKey: 'mgu22_sport', soundOn: true, demoActive: false, muteReason: '',
         outputMode: 2, presetName: 'B57 Sport', driveMode: 2, engineRun: 3,
@@ -248,17 +394,20 @@ test('ui_mgu22.js renders all 4 tabs on both GPU Recorder (OP.GLYPHS, zero M.IMA
             { label: 'Engine Status (MHEV)', value: 'RUNNING', rate: '5.0 Hz', source: 'CDS.statusEngineStatus', status: 'live' },
             { label: 'Fuel Injection (raw)', value: '124', rate: '10.0 Hz', source: 'CDS2 backup', status: 'live' },
             { label: 'DME Delta (Req-Act)', value: 'SHIFT CUT -42%', rate: '10 Hz', source: 'virtual B47 map', status: 'warn' }
-        ]
+        ],
+        probeBusy: false, probeError: '', probeAt: '', probePageIdx: 0,
+        probePages: [], probeSections: [], probeHasReport: false
     };
     const noop = () => {};
     const actions = {
         setPage: noop, toggleSound: noop, cyclePreset: noop, runDemo: noop, cycleOutput: noop,
         toggleVolEdit: noop, exitVolEdit: noop, stepVolume: noop, stepHump: noop, stepHigh: noop,
         stepRearDoor: noop, stepTurbo: noop, toggleLogic7: noop, toggleAutoMode: noop,
-        cycleBloom: noop, cycleCut: noop, refreshRoute: noop, resetDefaults: noop
+        cycleBloom: noop, cycleCut: noop, refreshRoute: noop, resetDefaults: noop,
+        runAudioProbe: noop, openAndRunProbe: noop, prevProbePage: noop, nextProbePage: noop, nextProbeSection: noop
     };
 
-    for (let page = 0; page < 4; page++) {
+    for (let page = 0; page < 5; page++) {
         const vm = Object.assign({}, baseVm, { page });
         // GPU Recorder path
         const rec = new Recorder(1600, 520);
@@ -267,6 +416,24 @@ test('ui_mgu22.js renders all 4 tabs on both GPU Recorder (OP.GLYPHS, zero M.IMA
         assert.ok(rec.atlases.size >= 1, `page ${page}: expected M.ATLAS usage for OEM sprites/icons`);
 
         // Software Canvas path
+        const cv = new Canvas(1600, 520);
+        uiMgu22.render(cv, null, vm, actions);
+        assert.equal(cv.w, 1600);
+    }
+
+    // Populated Probe pages including long 60+ char endpoint names
+    for (let pi = 0; pi < builtProbe.pages.length; pi++) {
+        const vm = Object.assign({}, baseVm, {
+            page: 4,
+            probeHasReport: true,
+            probeAt: probeReport.atShort,
+            probePageIdx: pi,
+            probePages: builtProbe.pages,
+            probeSections: builtProbe.sections
+        });
+        const rec = new Recorder(1600, 520);
+        uiMgu22.render(rec, null, vm, actions);
+        assert.ok(rec.n > 50, `probe page ${pi}: expected GPU commands`);
         const cv = new Canvas(1600, 520);
         uiMgu22.render(cv, null, vm, actions);
         assert.equal(cv.w, 1600);
@@ -286,13 +453,13 @@ test('ui_mgu22.js renders all 4 tabs on both GPU Recorder (OP.GLYPHS, zero M.IMA
     }
 });
 
-test('mgu-repo.json v0.2.1 schema: 1 integrity and renderd tools', () => {
+test('mgu-repo.json v0.2.2 schema: 1 integrity and renderd tools', () => {
     const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
     assert.equal(repo.schema, 1);
     const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
     const appComp = repo.components.find((c) => c.id === 'asd20d');
     assert.ok(engineComp && appComp);
-    assert.equal(appComp.requires['asd20d-engine'], '0.2.1');
+    assert.equal(appComp.requires['asd20d-engine'], '0.2.2');
     assert.equal(appComp.requires['idrive7-renderd'], '2.1.19');
     assert.equal(appComp.requires['mgu-inputgate'], '1.1.0');
     assert.ok(Array.isArray(repo.tools) && repo.tools.some((t) => t.id === 'idrive7-renderd'));
@@ -301,7 +468,7 @@ test('mgu-repo.json v0.2.1 schema: 1 integrity and renderd tools', () => {
 
 test('strict Node 8 / ES2017 syntax audit for ALL apps/asd20d/*.js', () => {
     const files = fs.readdirSync(APP_DIR).filter((f) => f.endsWith('.js'));
-    assert.ok(files.length >= 7);
+    assert.ok(files.length >= 8);
     for (const f of files) {
         const src = fs.readFileSync(path.join(APP_DIR, f), 'utf8');
         const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '').replace(/'(?:\\.|[^'\\])*'/g, "''").replace(/"(?:\\.|[^"\\])*"/g, '""');

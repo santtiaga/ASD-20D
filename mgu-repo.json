@@ -19,7 +19,7 @@
         "ID7"
       ],
       "requires": {
-        "asd20d-engine": "0.2.1",
+        "asd20d-engine": "0.2.2",
         "idrive7-renderd": "2.1.19",
         "mgu-inputgate": "1.1.0"
       },

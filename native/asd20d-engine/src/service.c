@@ -388,9 +388,24 @@ static int drop_root_permanently(const char *user) {
     int ng = 0;
     struct group *g_audio = getgrnam("audio");
     struct group *g_alsa_grp = getgrnam("mgu_alsa");
+    struct group *g_oap = getgrnam("tm_oap_app");
     if (g_alsa_grp) groups[ng++] = g_alsa_grp->gr_gid;
-    if (g_audio) groups[ng++] = g_audio->gr_gid;
-    gid_t gid = (ng > 0) ? groups[0] : pw->pw_gid;
+    if (g_audio) {
+        int dup = 0;
+        for (int i = 0; i < ng; ++i) if (groups[i] == g_audio->gr_gid) dup = 1;
+        if (!dup && ng < 8) groups[ng++] = g_audio->gr_gid;
+    }
+    gid_t oap_gid = g_oap ? g_oap->gr_gid : (gid_t)12202;
+    {
+        int dup = 0;
+        for (int i = 0; i < ng; ++i) if (groups[i] == oap_gid) dup = 1;
+        if (!dup && ng < 8) groups[ng++] = oap_gid;
+    }
+    if (ng == 0) {
+        groups[0] = pw->pw_gid;
+        ng = 1;
+    }
+    gid_t gid = groups[0];
 
     if (setgroups((size_t)ng, groups) != 0 ||
         setresgid(gid, gid, gid) != 0 ||
@@ -746,6 +761,18 @@ int main(int argc, char **argv) {
 
     int ls = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (ls < 0) enter_idle(-1, NULL, strerror(errno));
+    {
+        const char *slash = strrchr(sock_path, '/');
+        if (slash && slash > sock_path) {
+            char dir[sizeof(((struct sockaddr_un *)0)->sun_path)];
+            size_t len = (size_t)(slash - sock_path);
+            if (len < sizeof(dir)) {
+                memcpy(dir, sock_path, len);
+                dir[len] = '\0';
+                (void)mkdir(dir, 0755);
+            }
+        }
+    }
     unlink(sock_path);
 
     struct sockaddr_un sa;

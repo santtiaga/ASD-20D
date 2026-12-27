@@ -479,7 +479,16 @@ function createController(ctx, deps) {
     function wireSignals() {
         if (!signals || !signals.watch) return Promise.resolve();
         var tasks = [];
-        tasks.push(signals.watch('de.bmw.infotainment.vehicle.CDS', '1', {
+        function safeWatch(iface, instance, handlers) {
+            try {
+                tasks.push(Promise.resolve(signals.watch(iface, instance, handlers, log)).catch(function (e) {
+                    if (log && log.warn) log.warn('signal watch ' + iface + ': ' + e);
+                }));
+            } catch (e) {
+                if (log && log.warn) log.warn('signal watch ' + iface + ': ' + e);
+            }
+        }
+        safeWatch('de.bmw.infotainment.vehicle.CDS', '1', {
             statusEngineSpeed2: function (v) {
                 var r = bus.decodeRpm(v);
                 if (r !== null) {
@@ -496,8 +505,8 @@ function createController(ctx, deps) {
                     pushTelemetry(0, 0);
                 }
             }
-        }, log));
-        tasks.push(signals.watch('de.bmw.infotainment.drivingexcitement.FES', '1', {
+        });
+        safeWatch('de.bmw.infotainment.drivingexcitement.FES', '1', {
             statusActualValueTorque2: function (v) {
                 var t = bus.decodeTorque(v);
                 if (t !== null) {
@@ -526,8 +535,8 @@ function createController(ctx, deps) {
                     pushTelemetry(0, 0);
                 }
             }
-        }, log));
-        tasks.push(signals.watch('de.bmw.powertrain.AcceleratorPedal', '1', {
+        });
+        safeWatch('de.bmw.powertrain.AcceleratorPedal', '1', {
             AngleAcceleratorPedal: function (v) {
                 var raw = bus.decodePedalRaw(v);
                 if (raw !== null) {
@@ -539,14 +548,14 @@ function createController(ctx, deps) {
                     }
                 }
             }
-        }, log));
-        tasks.push(signals.watch('de.bmw.infotainment.vehicle.Vehicle', '1', {
+        });
+        safeWatch('de.bmw.infotainment.vehicle.Vehicle', '1', {
             statusNewCurrentUnitsStatusExt: function (v) {
                 var u = bus.decodePressUnit(v);
                 if (u) pressUnit = u;
             }
-        }, log));
-        tasks.push(signals.watch('de.bmw.infotainment.vehicle.Vehicle2', '1', {
+        });
+        safeWatch('de.bmw.infotainment.vehicle.Vehicle2', '1', {
             statusCarSpeed2: function (v) {
                 var s = bus.decodeSpeed(v);
                 if (s !== null) {
@@ -554,8 +563,8 @@ function createController(ctx, deps) {
                     if (s > 15) parkingMute = false;
                 }
             }
-        }, log));
-        tasks.push(signals.watch('de.bmw.infotainment.vehicle.CDS2', '1', {
+        });
+        safeWatch('de.bmw.infotainment.vehicle.CDS2', '1', {
             statusLongitudinalAccelerationMassCenter: function (v) {
                 var a = bus.decodeAccelLong(v);
                 if (a !== null) {
@@ -570,8 +579,8 @@ function createController(ctx, deps) {
                     rates.hit('inj', nowMs());
                 }
             }
-        }, log));
-        tasks.push(signals.watch('de.bmw.infrastructure.VehicleInformation', '1', {
+        });
+        safeWatch('de.bmw.infrastructure.VehicleInformation', '1', {
             statusGearboxDrive: function (v) {
                 var g = bus.decodeGear(v);
                 if (g !== null) {
@@ -589,15 +598,17 @@ function createController(ctx, deps) {
                     pushTelemetry(0, 0);
                 }
             }
-        }, log));
-        tasks.push(signals.watch('de.bmw.infotainment.communications.Phone', '1', {
+        });
+        safeWatch('de.bmw.infotainment.communications.Phone', '1', {
             aggregatedCallState: function (v) {
                 var txt = v && typeof v === 'object' ? JSON.stringify(v) : String(v || '');
                 callActive = CALL_ACTIVE_RE.test(txt);
                 pushTelemetry(0, 0);
             }
-        }, log));
-        return Promise.all(tasks).catch(function (e) { log.warn('signal watch: ' + e); });
+        });
+        return Promise.all(tasks).catch(function (e) {
+            if (log && log.warn) log.warn('signal watch: ' + e);
+        });
     }
 
     function start() {
@@ -654,7 +665,7 @@ function createController(ctx, deps) {
         if (typeof ctx.loop === 'function') {
             ctx.loop('MAIN', 15, render);
         }
-        render();
+        try { render(); } catch (e) { if (log && log.warn) log.warn('initial render: ' + e); }
         return wireSignals();
     }
 

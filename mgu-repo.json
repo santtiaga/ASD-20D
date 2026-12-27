@@ -19,18 +19,18 @@
         "ID7"
       ],
       "requires": {
-        "asd20d-engine": "0.2.2",
+        "mgu-deploy": "0.6.1",
+        "asd20d-engine": "0.2.3",
         "idrive7-renderd": "2.1.19",
         "mgu-inputgate": "1.1.0"
       },
       "build": {
-        "node": "tools/prebuilt.js",
+        "python": "kit/tools/build.py",
         "args": [
-          "{dir}",
-          "{id}",
-          "{version}"
+          "{id}"
         ],
-        "output": "{dir}/prebuilt/{id}@{version}.tgz"
+        "sdk": "oap-sdk",
+        "output": "dist/{id}@{version}.tgz"
       }
     }
   ],

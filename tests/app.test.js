@@ -453,17 +453,45 @@ test('ui_mgu22.js renders all 5 tabs on both GPU Recorder (OP.GLYPHS, zero M.IMA
     }
 });
 
-test('mgu-repo.json v0.2.2 schema: 1 integrity and renderd tools', () => {
+test('mgu-repo.json v0.2.3 schema: 1 integrity, on-car oap-sdk build, and renderd tools', () => {
     const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
     assert.equal(repo.schema, 1);
     const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
     const appComp = repo.components.find((c) => c.id === 'asd20d');
     assert.ok(engineComp && appComp);
-    assert.equal(appComp.requires['asd20d-engine'], '0.2.2');
+    assert.equal(appComp.requires['mgu-deploy'], '0.6.1');
+    assert.equal(appComp.requires['asd20d-engine'], '0.2.3');
     assert.equal(appComp.requires['idrive7-renderd'], '2.1.19');
     assert.equal(appComp.requires['mgu-inputgate'], '1.1.0');
+    assert.equal(appComp.build.python, 'kit/tools/build.py');
+    assert.equal(appComp.build.sdk, 'oap-sdk');
+    assert.equal(appComp.build.output, 'dist/{id}@{version}.tgz');
+    assert.equal(fs.existsSync(path.join(APP_DIR, 'prebuilt')), false, 'apps/asd20d/prebuilt must not exist (build.py would pack it into prebuilt.pack)');
     assert.ok(Array.isArray(repo.tools) && repo.tools.some((t) => t.id === 'idrive7-renderd'));
     assert.ok(fs.existsSync(path.join(ROOT, 'kit', 'renderd', 'prebuilt', 'mgu-renderd')));
+});
+
+test('asd20d-engine systemd unit and ELF compatibility for MGU (systemd <240, glibc 2.24-2.28)', () => {
+    const { execFileSync } = require('child_process');
+    const svc = fs.readFileSync(path.join(ROOT, 'native', 'asd20d-engine', 'prebuilt', 'asd20d-engine.service'), 'utf8');
+    assert.equal(/StandardOutput=append:/.test(svc), false, 'StandardOutput=append: requires systemd >= 240');
+    assert.ok(svc.includes('StartLimitIntervalSec=0'));
+    const bin = path.join(ROOT, 'native', 'asd20d-engine', 'prebuilt', 'asd20d-engine');
+    const dyn = execFileSync('readelf', ['-d', bin], { encoding: 'utf8' });
+    const vern = execFileSync('readelf', ['-V', bin], { encoding: 'utf8' });
+    const syms = execFileSync('objdump', ['-T', bin], { encoding: 'utf8' });
+    assert.equal(/libm\.so/.test(dyn), false, 'unexpected libm.so dependency');
+    assert.equal(/\/tmp\/|RPATH|RUNPATH/.test(dyn), false, 'unexpected /tmp/ or RPATH/RUNPATH');
+    for (const lib of ['libpthread.so.0', 'libdl.so.2', 'libc.so.6']) {
+        assert.ok(dyn.includes(`Shared library: [${lib}]`), `missing DT_NEEDED ${lib}`);
+        assert.ok(vern.includes(`File: ${lib}`), `missing .gnu.version_r File: ${lib}`);
+    }
+    const versions = Array.from(new Set(syms.match(/GLIBC_[0-9.]+/g) || []));
+    assert.ok(versions.length > 0);
+    for (const v of versions) {
+        const parts = v.slice(6).split('.').map(Number);
+        assert.ok(parts[0] < 2 || (parts[0] === 2 && parts[1] <= 17), `symbol requires ${v} > GLIBC_2.17`);
+    }
 });
 
 test('strict Node 8 / ES2017 syntax audit for ALL apps/asd20d/*.js', () => {

@@ -292,7 +292,8 @@ function scanAlsaAndConfigs(fsMod, pjoin) {
     };
 }
 
-var ENGINE_LOG_PATH = '/run/asd20d/engine.log';
+var ENGINE_LOG_PATH = '/run/asd20d-engine.log';
+var ENGINE_LOG_FALLBACK = '/run/asd20d/engine.log';
 var SMARTX_CONF_PATH = '/usr/share/alsa/alsa.conf.d/50-smartx.conf';
 var AM_BIN_FILES = [
     '/usr/share/audiomanager/AVBSourceSinkMGU.bin',
@@ -332,6 +333,7 @@ function readEngineLogTail(fsMod, pjoin, maxLines) {
     var pj = pjoin || makePathHelper('');
     var lim = maxLines && maxLines > 0 ? maxLines : 14;
     var raw = readTail(fm, pj(ENGINE_LOG_PATH), 16384);
+    if (!raw) raw = readTail(fm, pj(ENGINE_LOG_FALLBACK), 16384);
     if (!raw) return [];
     var lines = raw.split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean);
     if (lines.length > lim) lines = lines.slice(lines.length - lim);
@@ -462,7 +464,7 @@ function runAudioProbe(opts) {
     var shm = scanShm(fsMod, pjoin);
     var daemons = scanDaemons(fsMod, pjoin);
     var alsa = scanAlsaAndConfigs(fsMod, pjoin);
-    var engineLog = readEngineLogTail(fsMod, pjoin, 14);
+    var engineLog = readEngineLogTail(fsMod, pjoin, 21);
     var smartxConf = readSmartxConf(fsMod, pjoin);
     var amBinaries = scanAmBinaries(fsMod, pjoin);
 
@@ -712,7 +714,7 @@ function buildProbePages(report, rowsPerPage) {
         engineLogRows.push({
             section: 'ENGINE LOG',
             tag: 'EMPTY',
-            text: 'No lines readable in /run/asd20d/engine.log',
+            text: 'No lines readable in /run/asd20d-engine.log',
             status: 'warn'
         });
     }

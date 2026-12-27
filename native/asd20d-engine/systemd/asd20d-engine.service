@@ -1,20 +1,22 @@
 # SPDX-License-Identifier: MIT
-# ASD-20D low-latency two-band engine sound service for BMW HU_MGU ID7.
+# ASD-20D low-latency 4-stem engine sound service for BMW HU_MGU ID7.
 [Unit]
 Description=ASD-20D Active Sound engine (asd20d-engine)
+After=oapcontroller.service
 RequiresMountsFor=/var/opt
 StartLimitIntervalSec=0
 
 [Service]
-# Root only to bind /run/asd20d/engine.sock for tm_oap_app; drops to nobody before ALSA.
+# Root only to open /run/asd20d-engine.log and bind /run/asd20d/engine.sock for tm_oap_app;
+# drops permanently to nobody + SmartX/AVB/OAP groups before touching ALSA.
+Type=simple
 User=root
 RuntimeDirectory=asd20d
 RuntimeDirectoryMode=0755
-ExecStart=/bin/sh -c 'mkdir -p /run/asd20d; touch /run/asd20d/engine.log; chmod 0644 /run/asd20d/engine.log; f=/run/asd20d-0.2.4.starts; now=$$(date +%%s); n=0; keep=; for t in $$(cat $$f 2>/dev/null); do case $$t in ""|*[!0-9]*) continue;; esac; a=$$((now - t)); if [ $$a -ge 0 ] && [ $$a -lt 600 ]; then n=$$((n + 1)); keep="$$keep $$t"; fi; done; if [ $$n -ge 5 ]; then echo "asd20d-engine: 5 starts in 10 min, stopping safely" >>/run/asd20d/engine.log; exit 0; fi; echo $$keep $$now > $$f; exec /var/opt/asd20d-engine/current/asd20d-engine >>/run/asd20d/engine.log 2>&1'
+ExecStart=/var/opt/asd20d-engine/current/asd20d-engine --log /run/asd20d-engine.log
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=5
-LimitRTPRIO=2
 
 [Install]
 WantedBy=oapcontroller.service

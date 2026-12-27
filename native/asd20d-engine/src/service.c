@@ -139,6 +139,24 @@ static void log_msg(const char *msg, const char *detail) {
     fflush(stderr);
 }
 
+static void setup_log_file(const char *path) {
+    if (!path || !path[0]) return;
+    struct stat st;
+    int flags = O_CREAT | O_WRONLY | O_APPEND;
+    if (syscall(SYS_stat, path, &st) == 0 && st.st_size > 131072) {
+        flags = O_CREAT | O_WRONLY | O_TRUNC;
+    }
+    int fd = open(path, flags, 0644);
+    if (fd >= 0) {
+        (void)chmod(path, 0644);
+        (void)dup2(fd, STDOUT_FILENO);
+        (void)dup2(fd, STDERR_FILENO);
+        if (fd > STDERR_FILENO) close(fd);
+    } else {
+        log_msg("open log failed", strerror(errno));
+    }
+}
+
 static int load_alsa(void) {
     void *h = dlopen("libasound.so.2", RTLD_NOW);
     if (!h) {
@@ -941,6 +959,7 @@ static int mode_bench(void) {
 
 int main(int argc, char **argv) {
     const char *sock_path = ASD20D_SOCKET_PATH;
+    const char *log_path = NULL;
     const char *user = "nobody";
     const char *group = "tm_oap_app";
     int no_drop_root = 0;
@@ -960,6 +979,7 @@ int main(int argc, char **argv) {
             no_drop_root = 1;
         } else if (i + 1 < argc) {
             if (strcmp(argv[i], "--socket") == 0) sock_path = argv[++i];
+            else if (strcmp(argv[i], "--log") == 0) log_path = argv[++i];
             else if (strcmp(argv[i], "--pcm") == 0) g_overlay_pcm = argv[++i];
             else if (strcmp(argv[i], "--lock") == 0) g_overlay_lock = argv[++i];
             else if (strcmp(argv[i], "--stereo-pcm") == 0) g_stereo_pcm = argv[++i];
@@ -971,6 +991,7 @@ int main(int argc, char **argv) {
     }
 
     signal(SIGPIPE, SIG_IGN);
+    if (log_path) setup_log_file(log_path);
 
     int ls = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (ls < 0) enter_idle(-1, NULL, strerror(errno));
@@ -997,9 +1018,10 @@ int main(int argc, char **argv) {
     if (bind(ls, (struct sockaddr *)&sa, sizeof(sa)) != 0 || listen(ls, 4) != 0) {
         enter_idle(ls, sock_path, strerror(errno));
     }
-    struct group *gr = getgrnam(group);
-    if (gr && geteuid() == 0) {
-        if (chown(sock_path, (uid_t)-1, gr->gr_gid) != 0) {
+    if (geteuid() == 0) {
+        struct group *gr = getgrnam(group);
+        gid_t sock_gid = gr ? gr->gr_gid : (gid_t)12202;
+        if (chown(sock_path, (uid_t)-1, sock_gid) != 0) {
             log_msg("chown socket", strerror(errno));
         }
     }
@@ -1038,6 +1060,9 @@ int main(int argc, char **argv) {
     AsdAsk rx;
     uint32_t rx_got = 0;
     double last_say_s = 0.0;
+    int last_logged_on = -1;
+    int last_logged_mode = -1;
+    int last_logged_ping = -1;
     uint32_t cp_flags_pending = 0;
     AsdAsk cp_ask_shadow;
     memset(&cp_ask_shadow, 0, sizeof(cp_ask_shadow));
@@ -1070,6 +1095,10 @@ int main(int argc, char **argv) {
                 client = nfd;
                 rx_got = 0;
                 last_say_s = 0.0;
+                last_logged_on = -1;
+                last_logged_mode = -1;
+                last_logged_ping = -1;
+                log_msg("client connected", NULL);
                 pthread_mutex_lock(&g_mu);
                 g_ask.on = 0;
                 pthread_mutex_unlock(&g_mu);
@@ -1125,6 +1154,19 @@ int main(int argc, char **argv) {
             g_ask_flags |= new_flags;
             g_active_mode = rx.output_mode;
             pthread_mutex_unlock(&g_mu);
+
+            if ((int)rx.on != last_logged_on ||
+                (int)rx.output_mode != last_logged_mode ||
+                (int)rx.ping_ch != last_logged_ping) {
+                last_logged_on = (int)rx.on;
+                last_logged_mode = (int)rx.output_mode;
+                last_logged_ping = (int)rx.ping_ch;
+                char smsg[96];
+                snprintf(smsg, sizeof(smsg), "on=%u mode=%u ping=%u vol=%u",
+                         (unsigned)rx.on, (unsigned)rx.output_mode,
+                         (unsigned)rx.ping_ch, (unsigned)rx.volume);
+                log_msg("ask", smsg);
+            }
 
             AsdAsk cp_m = rx;
             if (!(rx.fresh & ASD_FRESH_RPM)) {

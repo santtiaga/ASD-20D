@@ -929,6 +929,29 @@ void asd_dsp_render_48k_51_s16(AsdDsp *st, int16_t *out, uint32_t frames) {
     }
 }
 
+void asd_dsp_render_48k_combined8_s16(AsdDsp *st, int16_t *out8, uint32_t frames) {
+    float buf_lr[ASD20D_BLOCK_48K * 2u];
+    int16_t buf_51[ASD20D_BLOCK_48K * 6u];
+    uint32_t done = 0;
+    while (done < frames) {
+        uint32_t chunk = frames - done;
+        if (chunk > ASD20D_BLOCK_48K) chunk = ASD20D_BLOCK_48K;
+        render_block_internal(st, NULL, buf_lr, buf_51, chunk, 1, 0);
+        for (uint32_t i = 0; i < chunk; ++i) {
+            int16_t *d = out8 + (done + i) * 8u;
+            d[0] = f_to_s16(buf_lr[i * 2u + 0u]);
+            d[1] = f_to_s16(buf_lr[i * 2u + 1u]);
+            d[2] = buf_51[i * 6u + 0u];
+            d[3] = buf_51[i * 6u + 1u];
+            d[4] = buf_51[i * 6u + 2u];
+            d[5] = buf_51[i * 6u + 3u];
+            d[6] = buf_51[i * 6u + 4u];
+            d[7] = buf_51[i * 6u + 5u];
+        }
+        done += chunk;
+    }
+}
+
 /* Built-in 12-second B47D20 + ZF 8HP drive profile for bench/demo preview */
 void asd_demo_step_ex(float t_s, float *rpm_out, float *torque_out, float *speed_out,
                       float *pedal_out, float *boost_out, int8_t *gear_out) {

@@ -31,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -46,13 +47,15 @@
 #define DEFAULT_STEREO_PCM    DEFAULT_51_PCM
 #define DEFAULT_STEREO_LOCK   "/run/smartx/smartx_MediaSink_AudioOut_Front_CF_48_COMBINED_STEREO_MULTICHANNEL_p.lock"
 #define MAX_GAIN_CAP          0.70f
-#define BUFFER_US             21333u /* 512 frames @ 24 kHz or 1024 frames @ 48 kHz */
+#define BUFFER_US             64000u /* 64 ms SmartX ringbuffer matching proven MGU defaults */
 
 typedef void snd_pcm_t;
 typedef struct {
     int (*open)(snd_pcm_t **, const char *, int, int);
     int (*format_value)(const char *);
     int (*set_params)(snd_pcm_t *, int, int, unsigned, unsigned, int, unsigned);
+    int (*get_params)(snd_pcm_t *, unsigned long *, unsigned long *);
+    int (*delay)(snd_pcm_t *, long *);
     int (*prepare)(snd_pcm_t *);
     long (*writei)(snd_pcm_t *, const void *, unsigned long);
     long (*avail_update)(snd_pcm_t *);
@@ -80,19 +83,23 @@ static snd_pcm_t *g_active_pcm = NULL;
 static uint8_t  g_active_pcm_mode = ASD_OUT_SMARTX_OVERLAY;
 static unsigned g_active_pcm_channels = 1u;
 static unsigned g_active_pcm_rate = ASD20D_OVERLAY_RATE;
+static unsigned long g_active_pcm_buf = 0ul;
+static unsigned long g_active_pcm_per = 0ul;
 static snd_pcm_t *g_done_pcm = NULL;
 static int      g_done_failed = 0;
 static int      g_stop_req = 0;
 static uint8_t  g_active_mode = ASD_OUT_SMARTX_OVERLAY;
 
 static struct {
-    int        busy;
-    snd_pcm_t *got;
-    uint8_t    mode;
-    unsigned   channels;
-    unsigned   rate;
-    int        err;
-    double     next_try_s;
+    int           busy;
+    snd_pcm_t    *got;
+    uint8_t       mode;
+    unsigned      channels;
+    unsigned      rate;
+    unsigned long buf_frames;
+    unsigned long per_frames;
+    int           err;
+    double        next_try_s;
 } g_open;
 
 static struct {
@@ -174,6 +181,12 @@ static int load_alsa(void) {
         void *fp = dlsym(h, "snd_pcm_format_value");
         if (fp) memcpy(&g_alsa.format_value, &fp, sizeof(fp));
         else g_alsa.format_value = NULL;
+        fp = dlsym(h, "snd_pcm_get_params");
+        if (fp) memcpy(&g_alsa.get_params, &fp, sizeof(fp));
+        else g_alsa.get_params = NULL;
+        fp = dlsym(h, "snd_pcm_delay");
+        if (fp) memcpy(&g_alsa.delay, &fp, sizeof(fp));
+        else g_alsa.delay = NULL;
         fp = dlsym(h, "snd_pcm_prepare");
         if (fp) memcpy(&g_alsa.prepare, &fp, sizeof(fp));
         else g_alsa.prepare = NULL;
@@ -271,26 +284,27 @@ static void *opener_thread(void *arg) {
     int nc = 0;
 
     if (target_mode == ASD_OUT_SMARTX_51) {
-        cands[nc++] = (PcmCandidate){ DEFAULT_51_PCM, DEFAULT_STEREO_LOCK, 8u, ASD20D_INTERNAL_RATE };
-        cands[nc++] = (PcmCandidate){ DEFAULT_51_PCM, DEFAULT_STEREO_LOCK, 6u, ASD20D_INTERNAL_RATE };
-        cands[nc++] = (PcmCandidate){ DEFAULT_51_PCM, DEFAULT_STEREO_LOCK, 2u, ASD20D_INTERNAL_RATE };
         cands[nc++] = (PcmCandidate){ "smartx:MediaSink_AudioOut_Front_CF_48_COMBINED_STEREO_MULTICHANNEL", DEFAULT_STEREO_LOCK, 8u, ASD20D_INTERNAL_RATE };
         cands[nc++] = (PcmCandidate){ "smartx:MediaSink_AudioOut_Front_CF_48_COMBINED_STEREO_MULTICHANNEL", DEFAULT_STEREO_LOCK, 6u, ASD20D_INTERNAL_RATE };
         cands[nc++] = (PcmCandidate){ "smartx:MediaSink_AudioOut_Front_CF_48_COMBINED_STEREO_MULTICHANNEL", DEFAULT_STEREO_LOCK, 2u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ DEFAULT_51_PCM, DEFAULT_STEREO_LOCK, 8u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ DEFAULT_51_PCM, DEFAULT_STEREO_LOCK, 6u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ DEFAULT_51_PCM, DEFAULT_STEREO_LOCK, 2u, ASD20D_INTERNAL_RATE };
     } else if (target_mode == ASD_OUT_AVB_GW5_51) {
         const char *lk = "/run/smartx/smartx_MGU_GW_5_SINK_CF_48_MULTICHANNEL_p.lock";
-        cands[nc++] = (PcmCandidate){ DEFAULT_AVB_GW5_PCM, lk, 6u, ASD20D_INTERNAL_RATE };
-        cands[nc++] = (PcmCandidate){ "smartx:MGU_GW_5_SINK_CF_48_MULTICHANNEL", lk, 6u, ASD20D_INTERNAL_RATE };
-        cands[nc++] = (PcmCandidate){ "plug:avb:MGU_GW_5_SINK_CF_48_MULTICHANNEL", lk, 6u, ASD20D_INTERNAL_RATE };
         cands[nc++] = (PcmCandidate){ "avb:MGU_GW_5_SINK_CF_48_MULTICHANNEL", lk, 6u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ "plug:avb:MGU_GW_5_SINK_CF_48_MULTICHANNEL", lk, 6u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ "smartx:MGU_GW_5_SINK_CF_48_MULTICHANNEL", lk, 6u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ DEFAULT_AVB_GW5_PCM, lk, 6u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ "smartx:MGU_GW_5_SINK_CF_48_STEREO", lk, 2u, ASD20D_INTERNAL_RATE };
         cands[nc++] = (PcmCandidate){ "plug:smartx:MGU_GW_5_SINK_CF_48_STEREO", lk, 2u, ASD20D_INTERNAL_RATE };
     } else if (target_mode == ASD_OUT_SMARTX_NAVI) {
         const char *lk = "/run/smartx/smartx_Nuance_Navi_physical_Source_CF_24_MONO_p.lock";
-        cands[nc++] = (PcmCandidate){ DEFAULT_NAVI_PCM, lk, 1u, ASD20D_OVERLAY_RATE };
         cands[nc++] = (PcmCandidate){ "smartx:Nuance_Navi_physical_Source_CF_24_MONO", lk, 1u, ASD20D_OVERLAY_RATE };
+        cands[nc++] = (PcmCandidate){ DEFAULT_NAVI_PCM, lk, 1u, ASD20D_OVERLAY_RATE };
     } else {
-        cands[nc++] = (PcmCandidate){ g_overlay_pcm, g_overlay_lock, 1u, ASD20D_OVERLAY_RATE };
         cands[nc++] = (PcmCandidate){ "smartx:Media_Overlay_Converter_Source_CF_24_MONO", g_overlay_lock, 1u, ASD20D_OVERLAY_RATE };
+        cands[nc++] = (PcmCandidate){ g_overlay_pcm, g_overlay_lock, 1u, ASD20D_OVERLAY_RATE };
     }
 
     int fmt_s16 = 2; /* SND_PCM_FORMAT_S16_LE fallback */
@@ -299,10 +313,12 @@ static void *opener_thread(void *arg) {
         if (f >= 0) fmt_s16 = f;
     }
 
-    static const unsigned kBuffers[4] = { 21333u, 42666u, 64000u, 100000u };
+    static const unsigned kBuffers[4] = { 64000u, 48000u, 85333u, 100000u };
     snd_pcm_t *pcm = NULL;
     unsigned win_ch = 0u;
     unsigned win_rate = 0u;
+    unsigned long win_buf = 0ul;
+    unsigned long win_per = 0ul;
     int last_err = -ENODEV;
 
     for (int ci = 0; ci < nc && !pcm; ++ci) {
@@ -322,14 +338,18 @@ static void *opener_thread(void *arg) {
                 /* 3 = SND_PCM_ACCESS_RW_INTERLEAVED */
                 int pe = g_alsa.set_params(cand_pcm, fmt_s16, 3, c->channels, c->rate, sr, kBuffers[bi]);
                 if (pe == 0) {
+                    unsigned long bf = 0ul, pf = 0ul;
+                    if (g_alsa.get_params) (void)g_alsa.get_params(cand_pcm, &bf, &pf);
                     if (g_alsa.prepare) (void)g_alsa.prepare(cand_pcm);
-                    char okmsg[256];
-                    snprintf(okmsg, sizeof(okmsg), "dev=%s ch=%u rate=%u buf=%u soft=%d",
-                             c->pcm, c->channels, c->rate, kBuffers[bi], sr);
+                    char okmsg[288];
+                    snprintf(okmsg, sizeof(okmsg), "dev=%s ch=%u rate=%u buf_f=%lu per_f=%lu soft=%d",
+                             c->pcm, c->channels, c->rate, bf, pf, sr);
                     log_msg("PCM opened", okmsg);
                     pcm = cand_pcm;
                     win_ch = c->channels;
                     win_rate = c->rate;
+                    win_buf = bf;
+                    win_per = pf;
                     last_err = 0;
                     ok = 1;
                 } else {
@@ -353,6 +373,8 @@ static void *opener_thread(void *arg) {
     g_open.mode = target_mode;
     g_open.channels = win_ch;
     g_open.rate = win_rate;
+    g_open.buf_frames = win_buf;
+    g_open.per_frames = win_per;
     g_open.err = last_err;
     g_open.busy = 0;
     g_open.next_try_s = now_mono_s() + (pcm ? 0.5 : 2.0);
@@ -417,7 +439,8 @@ static void render_ping_block(int16_t *out, uint32_t frames, unsigned channels, 
     }
 }
 
-static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, unsigned rate) {
+static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, unsigned rate,
+                           unsigned long buf_frames, unsigned long per_frames) {
     (void)pcm_mode;
     AsdDsp dsp;
     asd_dsp_init(&dsp);
@@ -429,10 +452,24 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
     const unsigned long block_frames = (rate >= 48000u || ch >= 2u) ? ASD20D_BLOCK_48K : ASD20D_BLOCK_24K;
     const double block_s = (double)block_frames / (double)(rate ? rate : ASD20D_OVERLAY_RATE);
 
+    unsigned long rate_u = rate ? (unsigned long)rate : (unsigned long)ASD20D_OVERLAY_RATE;
+    unsigned long target_fill = (rate_u * 36ul) / 1000ul; /* ~36 ms cushion */
+    if (per_frames > 0 && per_frames * 2ul + block_frames > target_fill) {
+        target_fill = per_frames * 2ul + block_frames;
+    }
+    if (buf_frames > 0) {
+        unsigned long cap = (buf_frames > block_frames) ? (buf_frames - block_frames / 2ul) : buf_frames;
+        if (target_fill > cap) target_fill = cap;
+    }
+    if (target_fill < block_frames * 2ul) target_fill = block_frames * 2ul;
+
     double ping_phase = 0.0;
     double ping_clock_s = 0.0;
     int failed = 0;
     double fade_out_s = 0.0;
+
+    __atomic_store_n(&g_stat.max_block_us, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_stat.underruns, 0, __ATOMIC_RELAXED);
 
     struct sched_param sp;
     memset(&sp, 0, sizeof(sp));
@@ -441,6 +478,39 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
     __atomic_store_n(&g_stat.realtime, rt, __ATOMIC_RELAXED);
 
     for (;;) {
+        int stopping = __atomic_load_n(&g_stop_req, __ATOMIC_RELAXED);
+        if (!stopping) {
+            long pending = -1;
+            if (g_alsa.delay) {
+                long d = 0;
+                int dr = g_alsa.delay(pcm, &d);
+                if (dr == 0 && d >= 0) {
+                    pending = d;
+                } else if (dr == -EPIPE || dr == -ESTRPIPE) {
+                    __atomic_add_fetch(&g_stat.underruns, 1, __ATOMIC_RELAXED);
+                    int rr = (g_alsa.prepare && dr == -EPIPE)
+                        ? g_alsa.prepare(pcm)
+                        : g_alsa.recover(pcm, dr, 1);
+                    if (rr < 0) {
+                        log_msg("ALSA delay/recover failed", g_alsa.strerror(rr));
+                        failed = 1;
+                        break;
+                    }
+                    pending = 0;
+                }
+            }
+            if (pending < 0 && buf_frames > 0) {
+                long av = g_alsa.avail_update(pcm);
+                if (av >= 0) {
+                    pending = (buf_frames > (unsigned long)av) ? (long)(buf_frames - (unsigned long)av) : 0;
+                }
+            }
+            if (pending >= 0 && (unsigned long)pending >= target_fill) {
+                sleep_ms((unsigned long)pending >= target_fill + block_frames ? 3 : 2);
+                continue;
+            }
+        }
+
         AsdAsk a;
         uint32_t fl;
         pthread_mutex_lock(&g_mu);
@@ -449,7 +519,7 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
         g_ask_flags = 0;
         pthread_mutex_unlock(&g_mu);
 
-        if (__atomic_load_n(&g_stop_req, __ATOMIC_RELAXED)) {
+        if (stopping) {
             a.on = 0;
             a.ping_ch = 0;
             fade_out_s += block_s;
@@ -473,19 +543,7 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
                               a.ping_ch, pvol, &ping_phase, &ping_clock_s);
             __atomic_store_n(&g_stat.level_pct, (uint8_t)asd_clamp(pvol * 80.0f, 10.0f, 100.0f), __ATOMIC_RELAXED);
         } else if (ch == 8u) {
-            asd_dsp_render_48k_stereo_s16(&dsp, out48s, ASD20D_BLOCK_48K);
-            asd_dsp_render_48k_51_s16(&dsp, out48_51, ASD20D_BLOCK_48K);
-            for (uint32_t i = 0; i < ASD20D_BLOCK_48K; ++i) {
-                int16_t *d = out48_8 + i * 8u;
-                d[0] = out48s[i * 2u + 0u];
-                d[1] = out48s[i * 2u + 1u];
-                d[2] = out48_51[i * 6u + 0u];
-                d[3] = out48_51[i * 6u + 1u];
-                d[4] = out48_51[i * 6u + 2u];
-                d[5] = out48_51[i * 6u + 3u];
-                d[6] = out48_51[i * 6u + 4u];
-                d[7] = out48_51[i * 6u + 5u];
-            }
+            asd_dsp_render_48k_combined8_s16(&dsp, out48_8, ASD20D_BLOCK_48K);
             out_ptr = out48_8;
         } else if (ch == 6u) {
             asd_dsp_render_48k_51_s16(&dsp, out48_51, ASD20D_BLOCK_48K);
@@ -515,6 +573,7 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
                 continue;
             }
             if (w == -EAGAIN) {
+                if (__atomic_load_n(&g_stop_req, __ATOMIC_RELAXED)) break;
                 sleep_ms(2);
                 if (++retries > 100) { failed = 1; break; }
                 continue;
@@ -531,11 +590,6 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
             if (++retries > 10) { failed = 1; break; }
         }
         if (failed) break;
-
-        long avail = g_alsa.avail_update(pcm);
-        if (avail >= 0 && avail < (long)block_frames) {
-            sleep_ms(2);
-        }
     }
 
     if (rt) {
@@ -555,9 +609,11 @@ static void *writer_thread(void *arg) {
         uint8_t mode = g_active_pcm_mode;
         unsigned ch = g_active_pcm_channels;
         unsigned rate = g_active_pcm_rate;
+        unsigned long bf = g_active_pcm_buf;
+        unsigned long pf = g_active_pcm_per;
         pthread_mutex_unlock(&g_mu);
 
-        int failed = run_alsa_stream(pcm, mode, ch, rate);
+        int failed = run_alsa_stream(pcm, mode, ch, rate, bf, pf);
 
         pthread_mutex_lock(&g_mu);
         g_active_pcm = NULL;
@@ -946,6 +1002,40 @@ static int mode_bench(void) {
     }
     uint64_t tot_st = now_mono_us() - t1;
 
+    asd_dsp_init(&dsp);
+    asd_dsp_set_params(&dsp, &p);
+    int16_t buf48_8[ASD20D_BLOCK_48K * 8u];
+    uint64_t t2 = now_mono_us();
+    uint64_t max_c8 = 0;
+    int max_jump = 0;
+    int prev_last[8] = {0};
+    int have_prev = 0;
+    for (uint32_t i = 0; i < blocks; ++i) {
+        if ((i & 3u) == 0u) {
+            float rpm, tq, spd, ped, boost;
+            int8_t gear;
+            asd_demo_step_ex((float)i * 0.005333f, &rpm, &tq, &spd, &ped, &boost, &gear);
+            asd_dsp_feed(&dsp, rpm, tq, spd, 0.02133f);
+            asd_dsp_feed_predictive(&dsp, ped, 0.02133f, boost, gear, ASD_MODE_SPORT,
+                                    (rpm > 0.0f ? 3u : 1u),
+                                    ASD_FLAG2_PEDAL_FRESH | ASD_FLAG2_BOOST_FRESH);
+        }
+        uint64_t b0 = now_mono_us();
+        asd_dsp_render_48k_combined8_s16(&dsp, buf48_8, ASD20D_BLOCK_48K);
+        uint64_t bu = now_mono_us() - b0;
+        if (bu > max_c8) max_c8 = bu;
+        if (have_prev) {
+            for (int c = 0; c < 8; ++c) {
+                int diff = (int)buf48_8[c] - prev_last[c];
+                if (diff < 0) diff = -diff;
+                if (diff > max_jump) max_jump = diff;
+            }
+        }
+        for (int c = 0; c < 8; ++c) prev_last[c] = (int)buf48_8[(ASD20D_BLOCK_48K - 1u) * 8u + (uint32_t)c];
+        have_prev = 1;
+    }
+    uint64_t tot_c8 = now_mono_us() - t2;
+
     printf("bench mono24k: %u blocks, avg=%.1f us/block, max=%llu us, cpu=%.2f%% of 1 core\n",
            blocks, (double)tot_mono / (double)blocks,
            (unsigned long long)max_mono,
@@ -954,6 +1044,15 @@ static int mode_bench(void) {
            blocks, (double)tot_st / (double)blocks,
            (unsigned long long)max_st,
            ((double)tot_st / (double)(blocks * 5333.33)) * 100.0);
+    printf("bench combined8: %u blocks, avg=%.1f us/block, max=%llu us, cpu=%.2f%% of 1 core, max_jump=%.4f\n",
+           blocks, (double)tot_c8 / (double)blocks,
+           (unsigned long long)max_c8,
+           ((double)tot_c8 / (double)(blocks * 5333.33)) * 100.0,
+           (double)max_jump / 32767.0);
+    if ((double)max_jump / 32767.0 >= 0.25) {
+        fprintf(stderr, "bench ERROR: combined8 discontinuity %.4f >= 0.25\n", (double)max_jump / 32767.0);
+        return 1;
+    }
     return 0;
 }
 
@@ -1029,6 +1128,9 @@ int main(int argc, char **argv) {
         log_msg("chmod socket", strerror(errno));
     }
 
+    if (geteuid() == 0) {
+        (void)setpriority(PRIO_PROCESS, 0, -10);
+    }
     if (!no_drop_root && !drop_root_permanently(user)) {
         enter_idle(ls, sock_path, "privilege drop failed");
     }
@@ -1155,12 +1257,13 @@ int main(int argc, char **argv) {
             g_active_mode = rx.output_mode;
             pthread_mutex_unlock(&g_mu);
 
+            int ping_active = (rx.ping_ch > 0u) ? 1 : 0;
             if ((int)rx.on != last_logged_on ||
                 (int)rx.output_mode != last_logged_mode ||
-                (int)rx.ping_ch != last_logged_ping) {
+                ping_active != last_logged_ping) {
                 last_logged_on = (int)rx.on;
                 last_logged_mode = (int)rx.output_mode;
-                last_logged_ping = (int)rx.ping_ch;
+                last_logged_ping = ping_active;
                 char smsg[96];
                 snprintf(smsg, sizeof(smsg), "on=%u mode=%u ping=%u vol=%u",
                          (unsigned)rx.on, (unsigned)rx.output_mode,
@@ -1218,6 +1321,8 @@ int main(int argc, char **argv) {
                 g_active_pcm_mode = g_open.mode;
                 g_active_pcm_channels = g_open.channels;
                 g_active_pcm_rate = g_open.rate;
+                g_active_pcm_buf = g_open.buf_frames;
+                g_active_pcm_per = g_open.per_frames;
                 g_open.got = NULL;
                 __atomic_store_n(&g_stop_req, 0, __ATOMIC_RELAXED);
                 pthread_cond_signal(&g_cv);

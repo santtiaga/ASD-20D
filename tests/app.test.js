@@ -44,7 +44,7 @@ function makeMockSignals(handlers) {
     };
 }
 
-test('client.js v0.2.5 packAsk and parseSay 48B/32B framing + pingCh', () => {
+test('client.js v0.2.6 packAsk and parseSay 48B/32B framing + pingCh', () => {
     const buf = client.packAsk({
         rpm: 3150, torqueNm: 380, maxTorqueNm: 400, speedKmh: 92, dtS: 0.05,
         on: true, fresh: client.FRESH_TORQUE, preset: 2, outputMode: 3, volume: 75,
@@ -296,6 +296,12 @@ test('audio_probe.js read-only scan, 5.1/AVB detection, engine.log/smartx/AM bin
             fs.writeFileSync(path.join(fbRoot, 'run', 'asd20d', 'engine.log'), 'asd20d-engine: legacy fallback\n');
             const fbLines = audioProbe.readEngineLogTail(fs, (p) => path.join(fbRoot, p.replace(/^\/+/, '')), 5);
             assert.deepEqual(fbLines, ['asd20d-engine: legacy fallback']);
+            fs.writeFileSync(
+                path.join(fbRoot, 'run', 'asd20d-engine.log'),
+                'asd20d-engine: ready: 0.2.6\nasd20d-engine: PCM opened dev=smartx:test ch=8 rate=48000 buf_f=3072 per_f=256 soft=0\nasd20d-engine: ask: on=1 mode=2 ping=0 vol=75\n'
+            );
+            const statusLine = audioProbe.readEngineStatusLine(fs, (p) => path.join(fbRoot, p.replace(/^\/+/, '')));
+            assert.ok(statusLine.includes('PCM opened dev=smartx:test'), `unexpected statusLine: ${statusLine}`);
         } finally {
             fs.rmSync(fbRoot, { recursive: true, force: true });
         }
@@ -492,15 +498,15 @@ test('ui_mgu22.js renders all 5 tabs on both GPU Recorder (OP.GLYPHS, zero M.IMA
     }
 });
 
-test('mgu-repo.json v0.2.5 schema: 1 integrity, on-car oap-sdk build, and renderd tools', () => {
+test('mgu-repo.json v0.2.6 schema: 1 integrity, on-car oap-sdk build, and renderd tools', () => {
     const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
     assert.equal(repo.schema, 1);
     const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
     const appComp = repo.components.find((c) => c.id === 'asd20d');
     assert.ok(engineComp && appComp);
-    assert.equal(engineComp.version, '0.2.5');
+    assert.equal(engineComp.version, '0.2.6');
     assert.equal(appComp.requires['mgu-deploy'], '0.6.1');
-    assert.equal(appComp.requires['asd20d-engine'], '0.2.5');
+    assert.equal(appComp.requires['asd20d-engine'], '0.2.6');
     assert.equal(appComp.requires['idrive7-renderd'], '2.1.19');
     assert.equal(appComp.requires['mgu-inputgate'], '1.1.0');
     assert.equal(appComp.build.python, 'kit/tools/build.py');
@@ -516,11 +522,11 @@ test('asd20d-engine systemd unit, component.json, postInstall, and ELF compatibi
     const svc = fs.readFileSync(path.join(ROOT, 'native', 'asd20d-engine', 'prebuilt', 'asd20d-engine.service'), 'utf8');
     assert.equal(/StandardOutput=append:/.test(svc), false, 'StandardOutput=append: requires systemd >= 240');
     assert.equal(/\/bin\/sh\s+-c/.test(svc), false, 'asd20d-engine.service must not wrap ExecStart in /bin/sh -c');
-    assert.equal(/LimitRTPRIO/.test(svc), false, 'asd20d-engine.service must not set LimitRTPRIO');
+    assert.ok(svc.includes('LimitRTPRIO=10'), 'asd20d-engine.service must allow SCHED_RR via LimitRTPRIO=10');
     assert.ok(svc.includes('ExecStart=/var/opt/asd20d-engine/current/asd20d-engine --log /run/asd20d-engine.log'));
     assert.ok(svc.includes('StartLimitIntervalSec=0'));
     const comp = JSON.parse(fs.readFileSync(path.join(ROOT, 'native', 'asd20d-engine', 'prebuilt', 'component.json'), 'utf8'));
-    assert.equal(comp.version, '0.2.5');
+    assert.equal(comp.version, '0.2.6');
     assert.notEqual(comp.keepRunning, true, 'component.json must not set keepRunning: true');
     assert.ok(Array.isArray(comp.postInstall) && comp.postInstall.includes('asd20d-engine-postinstall.sh'));
     const postInstallPath = path.join(ROOT, 'native', 'asd20d-engine', 'prebuilt', 'asd20d-engine-postinstall.sh');

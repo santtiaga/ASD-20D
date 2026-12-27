@@ -199,6 +199,9 @@ void asd_dsp_render_48k_stereo_s16(AsdDsp *st, int16_t *out, uint32_t frames);
 /* Render `frames` discrete 5.1 (FL,FR,FC,LFE,RL,RR) 48 kHz S16_LE (`frames * 6` int16). */
 void asd_dsp_render_48k_51_s16(AsdDsp *st, int16_t *out, uint32_t frames);
 
+/* Render `frames` 8ch combined (ch 0..1 stereo Logic 7 + ch 2..7 discrete 5.1) in a SINGLE pass. */
+void asd_dsp_render_48k_combined8_s16(AsdDsp *st, int16_t *out8, uint32_t frames);
+
 /* Render isolated single stem into 48 kHz stereo float for acoustic verification tests.
  * stem: 1=body, 2=rear_door, 3=roof_exhaust, 4=turbo_intake. */
 void asd_dsp_render_stem_stereo_f32(AsdDsp *st, float *out_lr, uint32_t frames, int stem);

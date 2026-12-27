@@ -17,6 +17,7 @@ ExecStart=/var/opt/asd20d-engine/current/asd20d-engine --log /run/asd20d-engine.
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=5
+LimitRTPRIO=10
 
 [Install]
 WantedBy=oapcontroller.service

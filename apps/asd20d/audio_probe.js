@@ -340,6 +340,17 @@ function readEngineLogTail(fsMod, pjoin, maxLines) {
     return lines;
 }
 
+var ENGINE_STATUS_RE = /PCM opened|ALSA|open_fail|params_fail|SmartX PCM closed|dropped root|ready/i;
+
+function readEngineStatusLine(fsMod, pjoin) {
+    var lines = readEngineLogTail(fsMod, pjoin, 24);
+    if (!lines.length) return '';
+    for (var i = lines.length - 1; i >= 0; i--) {
+        if (ENGINE_STATUS_RE.test(lines[i])) return lines[i];
+    }
+    return lines[lines.length - 1];
+}
+
 function readSmartxConf(fsMod, pjoin) {
     var raw = safeRead(fsMod, pjoin(SMARTX_CONF_PATH), 8192);
     if (!raw) return [];
@@ -808,6 +819,7 @@ module.exports = {
     runAudioProbe: runAudioProbe,
     buildProbePages: buildProbePages,
     readEngineLogTail: readEngineLogTail,
+    readEngineStatusLine: readEngineStatusLine,
     trunc: trunc,
     REPORT_FILE: REPORT_FILE,
     CONFIG_DIRS: CONFIG_DIRS

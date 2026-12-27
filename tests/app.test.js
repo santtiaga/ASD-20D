@@ -1,7 +1,13 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// Node test suite for apps/asd20d (client.js, route.js, main.js), mgu-repo.json,
-// and strict Node 8 / ES2017 compatibility audit.
+// Node test suite for ASD-20D v0.2.0:
+//   - client.js 48B/32B binary protocol + 4-stem meters + predictive flags2
+//   - signals_bus.js exact BMW SOME/IP decoders + PedalGuard jump rejection
+//   - route.js OAPGenericOverlay + CarLifeMedia (refuses busy front sink) + prompt detect
+//   - main.js controller (sticky-zero FES guard, pedal tip-in/lift, drive mode theme, mute)
+//   - ui_mgu22.js rendering all 4 tabs through BOTH kit Recorder (GPU) & Canvas (SW)
+//   - mgu-repo.json schema: 1 integrity (with idrive7-renderd & mgu-inputgate tools)
+//   - Strict Node 8 / ES2017 syntax audit across ALL apps/asd20d/*.js
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -13,8 +19,12 @@ const ROOT = path.resolve(__dirname, '..');
 const APP_DIR = path.join(ROOT, 'apps', 'asd20d');
 
 const client = require(path.join(APP_DIR, 'client.js'));
-const { OverlayRoute, OVERLAY_SOURCE_ID, FRONT_SINK_ID } = require(path.join(APP_DIR, 'route.js'));
-const { createController, PRESET_NAMES } = require(path.join(APP_DIR, 'main.js'));
+const bus = require(path.join(APP_DIR, 'signals_bus.js'));
+const { OverlayRoute, OVERLAY_SOURCE_ID, STEREO_SOURCE_ID, FRONT_SINK_ID, isPromptSourceName } = require(path.join(APP_DIR, 'route.js'));
+const { createController } = require(path.join(APP_DIR, 'main.js'));
+const uiMgu22 = require(path.join(APP_DIR, 'ui_mgu22.js'));
+const { Recorder } = require(path.join(ROOT, 'kit', 'runtime', 'record.js'));
+const { Canvas } = require(path.join(ROOT, 'kit', 'runtime', 'canvas.js'));
 
 function makeMockSignals(handlers) {
     const calls = [];
@@ -22,246 +32,254 @@ function makeMockSignals(handlers) {
     return {
         calls,
         watchers,
-        proxy: async function (iface, inst) {
-            return { iface, inst };
-        },
+        proxy: async function (iface, inst) { return { iface, inst }; },
         call: async function (proxy, method, args) {
             calls.push({ iface: proxy.iface, method, args });
             if (handlers && handlers[method]) return handlers[method](args);
             return {};
         },
-        watch: async function (iface, inst, map) {
-            watchers[iface] = map;
-        }
+        watch: async function (iface, inst, map) { watchers[iface] = map; }
     };
 }
 
-test('client.js packAsk and parseSay binary framing', () => {
+test('client.js v0.2.0 packAsk and parseSay 48B/32B framing', () => {
     const buf = client.packAsk({
-        rpm: 3150,
-        torqueNm: 380,
-        maxTorqueNm: 400,
-        speedKmh: 92,
-        dtS: 0.05,
-        on: true,
-        fresh: client.FRESH_TORQUE,
-        preset: 2,
-        outputMode: 1,
-        volume: 75,
-        humpPct: 120,
-        highPct: 90,
-        highAttackMs: 320,
-        highReleaseMs: 50,
-        dtTorqueS: 0.032
+        rpm: 3150, torqueNm: 380, maxTorqueNm: 400, speedKmh: 92, dtS: 0.05,
+        on: true, fresh: client.FRESH_TORQUE, preset: 2, outputMode: 2, volume: 75,
+        humpPct: 120, highPct: 90, highAttackMs: 320, highReleaseMs: 50, dtTorqueS: 0.032,
+        pedalPct: 86, boostBar: 1.84, gear: 3, driveMode: 2, engineRun: 3,
+        spatialRearPct: 110, rearDoorPct: 55, turboRightPct: 95, dtPedalMs: 25,
+        pedalFresh: true, boostFresh: true, logic7: true, autoDriveMode: true
     });
     assert.equal(buf.length, client.ASK_SIZE);
     assert.equal(buf.readUInt32LE(0), client.ASK_MAGIC);
-    assert.equal(Math.round(buf.readFloatLE(4)), 3150);
-    assert.equal(Math.round(buf.readFloatLE(8)), 380);
-    assert.equal(buf.readUInt8(24), 1);
     assert.equal(buf.readUInt8(25), client.FRESH_TORQUE);
-    assert.equal(buf.readUInt8(26), 2);
-    assert.equal(buf.readUInt8(27), 1);
-    assert.equal(buf.readUInt8(28), 75);
-    assert.equal(buf.readUInt8(29), 120);
-    assert.equal(buf.readUInt8(30), 90);
-    assert.equal(buf.readUInt8(31), 32);
-    assert.equal(buf.readUInt8(32), 5);
+    assert.equal(buf.readUInt8(27), 2);
     assert.ok(Math.abs(buf.readFloatLE(33) - 0.032) < 1e-5);
+    assert.equal(buf.readUInt8(37), 86);
+    assert.equal(buf.readUInt8(38), 92); // 1.84 / 0.02
+    assert.equal(buf.readInt8(39), 3);
+    assert.equal(buf.readUInt8(40), 2);
+    assert.equal(buf.readUInt8(41), 3);
+    assert.equal(buf.readUInt8(42), 110);
+    assert.equal(buf.readUInt8(43), 55);
+    assert.equal(buf.readUInt8(44), 95);
+    assert.equal(buf.readUInt8(45), 25);
+    assert.equal(buf.readUInt8(46), 1 | 2 | 4 | 8);
 
     const sayBuf = Buffer.alloc(client.SAY_SIZE);
     sayBuf.writeUInt32LE(client.SAY_MAGIC, 0);
-    sayBuf.writeUInt8(2, 4); // running
-    sayBuf.writeUInt8(0, 5); // smartx_overlay
-    sayBuf.writeUInt8(1, 6); // realtime
-    sayBuf.writeUInt8(42, 7);
-    sayBuf.writeUInt8(60, 8);
-    sayBuf.writeUInt8(35, 9);
+    sayBuf.writeUInt8(2, 4);
+    sayBuf.writeUInt8(2, 5);
+    sayBuf.writeUInt8(1, 6);
+    sayBuf.writeUInt8(48, 7);
+    sayBuf.writeUInt8(62, 8);
+    sayBuf.writeUInt8(38, 9);
     sayBuf.writeUInt8(4, 10);
-    sayBuf.writeUInt32LE(3, 12);
-    sayBuf.writeFloatLE(2999.5, 16);
-    sayBuf.writeUInt32LE(140, 20);
-    sayBuf.writeUInt32LE(99, 24);
+    sayBuf.writeUInt8(51, 11); // turboPct
+    sayBuf.writeUInt32LE(0, 12);
+    sayBuf.writeFloatLE(3200.0, 16);
+    sayBuf.writeUInt32LE(95, 20);
+    sayBuf.writeUInt32LE(12, 24);
+    sayBuf.writeUInt8(1, 28); // cutActive
+    sayBuf.writeUInt8(29, 29); // rearPct
 
     const say = client.parseSay(sayBuf);
-    assert.equal(say.state, 'running');
-    assert.equal(say.realtime, true);
-    assert.equal(say.levelPct, 42);
-    assert.equal(say.band1Pct, 60);
-    assert.equal(say.band2Pct, 35);
-    assert.equal(say.presetCount, 4);
-    assert.equal(say.underruns, 3);
-    assert.equal(say.effRpm, 2999.5);
-    assert.equal(say.maxBlockUs, 140);
-    assert.equal(say.mixedBlocks, 99);
-
-    assert.equal(client.parseSay(Buffer.alloc(16)), null);
-    assert.equal(client.parseSay(Buffer.alloc(32)), null);
+    assert.equal(say.activeMode, 2);
+    assert.equal(say.turboPct, 51);
+    assert.equal(say.rearPct, 29);
+    assert.equal(say.cutActive, true);
 });
 
-test('route.js connect, refuse, disconnect, recoverStale, and never sets volume', async () => {
+test('signals_bus.js exact BMW SOME/IP decoders and PedalGuard', () => {
+    assert.equal(bus.decodeRpm({ actualValueRPMEngineCrankshaft: 12000 }), 3000);
+    assert.equal(bus.decodeRpm({ actualValueRPMEngineCrankshaft: 600 }), 0); // < 400 -> Segeln 0
+    assert.equal(bus.decodeRpm({ actualValueRPMEngineCrankshaft: 65535 }), null);
+
+    assert.equal(bus.decodeTorque({ actualValueTorqueCrankshaft: 2807 }), 380); // 2807*0.5-1023.5
+    assert.equal(bus.decodeTorque({ actualValueTorqueCrankshaft: 4095 }), null);
+
+    assert.equal(bus.decodeSpeed({ speedVehicleCentreOfGravity: 6400 }), 100);
+    assert.equal(bus.decodeSpeed({ speedVehicleCentreOfGravity: 65535 }), null);
+
+    assert.ok(Math.abs(bus.decodeAccelLong({ longitudinalAccelerationCentreOfGravity: 33500 }) - 2.0) < 1e-4);
+    assert.equal(bus.decodePedalRaw({ actualValueAngleAcceleratorPedal: 2000 }), 50);
+    assert.ok(Math.abs(bus.decodeBoost({ displayBoostPressure: 185 }, 'BAR') - 1.85) < 1e-4);
+    assert.ok(Math.abs(bus.decodeBoost({ displayBoostPressure: 290 }, 'PSI') - 2.0) < 0.02);
+    assert.equal(bus.decodeBoost({ displayBoostPressure: 255 }, 'BAR'), null);
+
+    assert.equal(bus.decodeDriveMode({ actualValueModeDrivingExperience: 'SPORT_PLUS' }), 3);
+    assert.equal(bus.decodeDriveMode({ actualValueModeDrivingExperience: 'ECO_PRO' }), 1);
+    assert.equal(bus.decodeGear({ statusActualGearDrive: 5 }), 3);
+    assert.equal(bus.decodeGear({ statusActualGearDrive: 'R' }), -1);
+    assert.equal(bus.decodeEngineRun({ statusEngineRunDrive: 'MOTOR_AUS' }), 1);
+    assert.equal(bus.decodeEngineRun({ statusEngineRunDrive: 'MOTOR_LAEUFT' }), 3);
+
+    // PedalGuard rejects erratic jumps
+    const gBad = new bus.PedalGuard();
+    const seq = [71, 8, 84, 3, 56, 5, 79, 2];
+    for (let i = 0; i < seq.length; i++) gBad.feed(seq[i], 1000 + i * 200);
+    assert.equal(gBad.state, 'jumped');
+
+    // PedalGuard trusts calm realistic pedal
+    const gOk = new bus.PedalGuard();
+    let last = null;
+    for (let i = 0; i < 12; i++) last = gOk.feed(20 + i * 2, 1000 + i * 250);
+    assert.equal(gOk.state, 'trusted');
+    assert.ok(last !== null && last >= 40);
+});
+
+test('route.js overlay, stereo busy-sink refusal, prompt detection, never sets volume', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'asd20d_route_'));
     try {
         const signals = makeMockSignals({
-            connect: (args) => {
-                assert.equal(args.sourceID, OVERLAY_SOURCE_ID);
-                assert.equal(args.sinkID, FRONT_SINK_ID);
-                return { amError: 0, mainConnectionID: 77 };
-            },
+            getListMainSources: () => ({ listMainSources: [
+                { sourceID: 100, name: 'CarPlayMedia' },
+                { sourceID: 500, name: 'PDC_Gong' },
+                { sourceID: OVERLAY_SOURCE_ID, name: 'OAPGenericOverlay' }
+            ]}),
+            getListMainConnections: () => ({ listMainConnections: [
+                { mainConnectionID: 9, sourceID: 100, sinkID: FRONT_SINK_ID, connectionState: 2 },
+                { mainConnectionID: 10, sourceID: 500, sinkID: FRONT_SINK_ID, connectionState: 2 }
+            ]}),
+            connect: (args) => ({ amError: 0, mainConnectionID: args.sourceID === OVERLAY_SOURCE_ID ? 77 : 78 }),
             disconnect: () => ({ amError: 0 })
         });
         const route = new OverlayRoute({ signals, dataDir: tmpDir });
-        const ok = await route.connect();
-        assert.equal(ok, true);
-        assert.equal(route.state, 'joined');
-        assert.equal(route.ownedId, 77);
-        assert.equal(fs.existsSync(path.join(tmpDir, 'route-open.json')), true);
 
+        // Stereo (CarLifeMedia 287) MUST refuse when MediaSink_Front is busy
+        const okSt = await route.connect(STEREO_SOURCE_ID);
+        assert.equal(okSt, false);
+        assert.equal(route.state, 'refused');
+        assert.equal(route.activePrompt, 'PDC_Gong');
+        assert.equal(isPromptSourceName('PDC_Gong'), true);
+        assert.equal(isPromptSourceName('CarPlayMedia'), false);
+
+        // Overlay (1048) connects cleanly and never touches volume
+        route.state = 'idle';
+        const okOv = await route.connect(OVERLAY_SOURCE_ID);
+        assert.equal(okOv, true);
+        assert.equal(route.ownedId, 77);
         await route.disconnect();
         assert.equal(route.ownedId, 0);
-        assert.equal(route.state, 'idle');
-        assert.equal(fs.existsSync(path.join(tmpDir, 'route-open.json')), false);
 
-        // Stale recovery
-        fs.writeFileSync(path.join(tmpDir, 'route-open.json'), JSON.stringify({ mainConnectionID: 88 }));
-        await route.recoverStale();
-        assert.equal(fs.existsSync(path.join(tmpDir, 'route-open.json')), false);
-        assert.ok(signals.calls.some((c) => c.method === 'disconnect' && c.args.mainConnectionID === 88));
-
-        // Refusal handling
-        const refSignals = makeMockSignals({
-            connect: () => ({ amError: 5 })
-        });
-        const refRoute = new OverlayRoute({ signals: refSignals, dataDir: tmpDir });
-        const ok2 = await refRoute.connect();
-        assert.equal(ok2, false);
-        assert.equal(refRoute.state, 'refused');
-        assert.equal(refRoute.ownedId, 0);
-
-        // Safety: never call setVolume / setSinkVolume
-        const allMethods = signals.calls.concat(refSignals.calls).map((c) => c.method.toLowerCase());
-        for (const m of allMethods) {
-            assert.equal(m.includes('volume'), false, 'must never alter system volume');
+        for (const c of signals.calls) {
+            assert.equal(c.method.toLowerCase().includes('volume'), false);
         }
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
 });
 
-test('main.js controller toggle, preset cycle, demo mode, call mute, and torque fallback', async () => {
+test('main.js controller sticky-zero FES guard, drive mode theme, mute, and actions', async () => {
     const store = {
-        preset: 0,
-        output_mode: 0,
-        volume: 60,
-        hump_pct: 100,
-        high_pct: 100,
-        high_attack: 300,
-        high_release: 50,
-        max_torque: 400
+        theme: 'ice', preset: 0, output_mode: 0, volume: 60,
+        hump_pct: 100, high_pct: 100, spatial_rear_pct: 100,
+        rear_door_pct: 60, turbo_right_pct: 85, logic7_matrix: true,
+        auto_drive_mode: true, high_attack: 300, high_release: 50, max_torque: 400
     };
-    const texts = {};
-    const clicks = {};
     const sent = [];
-    let changeCb = null;
-
     const settings = {
         get: (k) => store[k],
-        set: (k, v) => { store[k] = v; if (changeCb) changeCb(k); },
-        onChange: (cb) => { changeCb = cb; }
-    };
-    const ui = {
-        text: (id, val) => { texts[id] = val; },
-        onClick: (id, fn) => { clicks[id] = fn; },
-        open: () => {}
+        set: (k, v) => { store[k] = v; },
+        onChange: () => {}
     };
     const signals = makeMockSignals();
-    const fakeEngine = {
-        connected: true,
-        lastError: '',
-        start: () => {},
-        send: (a) => { sent.push(a); return true; },
-        close: () => {}
-    };
+    const fakeEngine = { connected: true, lastError: '', start: () => {}, send: (a) => { sent.push(a); return true; }, close: () => {} };
     const fakeRoute = {
-        ownedId: 0,
-        busy: false,
-        state: 'idle',
-        why: '',
-        lastActiveOther: '',
-        recoverStale: async () => {},
-        connect: async () => { fakeRoute.ownedId = 55; fakeRoute.state = 'joined'; return true; },
-        disconnect: async () => { fakeRoute.ownedId = 0; fakeRoute.state = 'idle'; return true; },
+        ownedId: 0, ownedSource: 0, busy: false, state: 'idle', why: '', lastActiveOther: '', activePrompt: '',
+        recoverStale: async () => {}, connect: async () => true, disconnect: async () => true,
         inspect: async () => ({ sources: [], connections: [], activeNames: [] })
     };
-
     const ctrl = createController(
-        { ui, settings, log: { info() {}, warn() {} }, signals, dataDir: os.tmpdir() },
+        { ui: { onClick() {}, image() { return Promise.resolve(); } }, settings, log: { info() {}, warn() {} }, signals, dataDir: os.tmpdir(), canvas: () => new Recorder(1600, 520) },
         { engine: fakeEngine, route: fakeRoute }
     );
     await ctrl.start();
 
-    // Sticky-zero FES reading must NOT disable CDS2 acceleration fallback
-    signals.watchers['de.bmw.infotainment.drivingexcitement.FES'].statusActualValueTorque2({ actualValueTorque: 0 });
-    assert.equal(ctrl.getState().torqueSeen, false);
-    signals.watchers['de.bmw.infotainment.vehicle.CDS2'].statusLongitudinalAccelerationMassCenter({ accelerationLongitudinal: 2.0 });
-    assert.equal(ctrl.getState().torqueSeen, false);
-    assert.ok(sent[sent.length - 1].torqueNm >= 160, 'expected accel fallback torque');
-    assert.equal(sent[sent.length - 1].fresh, client.FRESH_TORQUE);
+    // Sticky-zero FES does NOT disable accel fallback
+    signals.watchers['de.bmw.infotainment.drivingexcitement.FES'].statusActualValueTorque2({ actualValueTorqueCrankshaft: 2047 }); // 0.0 Nm
+    assert.equal(ctrl.getState().torqueLive, false);
+    signals.watchers['de.bmw.infotainment.vehicle.CDS2'].statusLongitudinalAccelerationMassCenter({ longitudinalAccelerationCentreOfGravity: 33500 }); // +2 m/s^2
+    assert.equal(ctrl.getState().torqueLive, false);
+    assert.ok(sent[sent.length - 1].torqueNm >= 160);
 
-    // Real non-zero FES torque activates FES live mode and sends independent FRESH_TORQUE + dtTorqueS
-    signals.watchers['de.bmw.infotainment.drivingexcitement.FES'].statusActualValueTorque2({ actualValueTorque: 340 });
-    assert.equal(ctrl.getState().torqueSeen, true);
+    // Real FES torque activates FES live mode
+    signals.watchers['de.bmw.infotainment.drivingexcitement.FES'].statusActualValueTorque2({ actualValueTorqueCrankshaft: 2727 }); // 340 Nm
+    assert.equal(ctrl.getState().torqueLive, true);
     assert.equal(sent[sent.length - 1].torqueNm, 340);
-    assert.equal(sent[sent.length - 1].fresh, client.FRESH_TORQUE);
-    assert.ok(sent[sent.length - 1].dtTorqueS >= 0.005, 'expected independent dtTorqueS');
 
-    // Toggle ON connects overlay
-    clicks.BTN_TOGGLE();
-    assert.equal(ctrl.getState().soundOn, true);
-    assert.equal(sent[sent.length - 1].on, true);
-    assert.equal(fakeRoute.ownedId, 55);
+    // Drive mode SPORT switches resolved theme to m_red
+    signals.watchers['de.bmw.infotainment.drivingexcitement.FES'].statusFESVehicleDynamicSwitchHMI({ actualValueModeDrivingExperience: 'SPORT' });
+    assert.equal(ctrl.buildViewModel().themeKey, 'm_red');
 
-    // Preset cycle wraps cleanly
-    clicks.BTN_PRESET();
-    assert.equal(store.preset, 1);
-    assert.equal(texts.BTN_PRESET, 'Preset: ' + PRESET_NAMES[1]);
-
-    // Phone call mutes engine output
-    signals.watchers['de.bmw.infotainment.communications.Phone'].aggregatedCallState('CALL_ACTIVE');
-    assert.equal(ctrl.getState().callActive, true);
-    assert.equal(sent[sent.length - 1].on, false);
-    assert.match(texts.STATUS, /MUTED/);
-
-    // Demo preview runs even while toggled off/muted
-    clicks.BTN_DEMO();
-    assert.equal(sent[sent.length - 1].on, true);
-    assert.equal(sent[sent.length - 1].fresh, client.FRESH_BOTH);
+    // Reverse gear mutes output
+    signals.watchers['de.bmw.infrastructure.VehicleInformation'].statusGearboxDrive({ statusActualGearDrive: 'R' });
+    ctrl.actions.toggleSound();
+    assert.equal(ctrl.buildAsk(0, 0.05, 0, 0, 0).on, false);
+    assert.equal(ctrl.buildViewModel().muteReason, 'reverse');
 
     await ctrl.stop();
 });
 
-test('mgu-repo.json schema: 1 integrity and component paths', () => {
-    const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
-    assert.equal(repo.schema, 1);
-    assert.ok(Array.isArray(repo.components) && repo.components.length >= 2);
-    const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
-    const appComp = repo.components.find((c) => c.id === 'asd20d');
-    assert.ok(engineComp && engineComp.kind === 'tool');
-    assert.ok(appComp && appComp.kind === 'app');
-    assert.equal(appComp.requires['asd20d-engine'], '0.1.0');
-    assert.ok(fs.existsSync(path.join(ROOT, engineComp.path, 'component.json')));
-    assert.ok(fs.existsSync(path.join(ROOT, engineComp.path, 'asd20d-engine')));
-    assert.ok(fs.existsSync(path.join(ROOT, appComp.path, appComp.manifest)));
-    assert.ok(fs.existsSync(path.join(ROOT, appComp.path, appComp.icon)));
+test('ui_mgu22.js renders all 4 tabs on both GPU Recorder (OP.GLYPHS, zero M.IMAGE) and software Canvas', () => {
+    const baseVm = {
+        page: 0, themeKey: 'mgu22_sport', soundOn: true, demoActive: false, muteReason: '',
+        outputMode: 2, presetName: 'B57 Sport', driveMode: 2, engineRun: 3,
+        rpm: 3300, torqueNm: 385, estTorqueNm: 0, torqueLive: true,
+        boostBar: 1.85, pedalPct: 92, pedalState: 'trusted', gear: 3,
+        volume: 70, volEditing: true, humpPct: 100, highPct: 100,
+        rearDoorPct: 60, turboRightPct: 85, spatialRearPct: 100,
+        highAttackMs: 270, highReleaseMs: 45, logic7: true, autoDriveMode: true,
+        engine: { state: 'running', realtime: true, band1Pct: 65, rearPct: 32, band2Pct: 78, turboPct: 54, maxBlockUs: 68, underruns: 0, mixedBlocks: 12, cutActive: true },
+        engineConnected: true, engineError: '', routeState: 'joined', routeWhy: '', activeSources: 'CarLifeMedia',
+        signalRows: [
+            { label: 'AcceleratorPedal', value: '92 %', rate: '20.0 Hz', source: 'guard: trusted', status: 'live' },
+            { label: 'FES Torque', value: '385 Nm', rate: '16.0 Hz', source: 'FES live', status: 'live' }
+        ]
+    };
+    const noop = () => {};
+    const actions = {
+        setPage: noop, toggleSound: noop, cyclePreset: noop, runDemo: noop, cycleOutput: noop,
+        toggleVolEdit: noop, exitVolEdit: noop, stepVolume: noop, stepHump: noop, stepHigh: noop,
+        stepRearDoor: noop, stepTurbo: noop, toggleLogic7: noop, toggleAutoMode: noop,
+        cycleBloom: noop, cycleCut: noop, refreshRoute: noop, resetDefaults: noop
+    };
+
+    for (let page = 0; page < 4; page++) {
+        const vm = Object.assign({}, baseVm, { page });
+        // GPU Recorder path
+        const rec = new Recorder(1600, 520);
+        uiMgu22.render(rec, null, vm, actions);
+        assert.ok(rec.n > 50, `page ${page}: expected GPU commands`);
+        assert.ok(rec.atlases.size >= 1, `page ${page}: expected M.ATLAS usage for OEM sprites/icons`);
+
+        // Software Canvas path
+        const cv = new Canvas(1600, 520);
+        uiMgu22.render(cv, null, vm, actions);
+        assert.equal(cv.w, 1600);
+    }
 });
 
-test('strict Node 8 / ES2017 syntax audit for apps/asd20d/*.js', () => {
+test('mgu-repo.json v0.2.0 schema: 1 integrity and renderd tools', () => {
+    const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
+    assert.equal(repo.schema, 1);
+    const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
+    const appComp = repo.components.find((c) => c.id === 'asd20d');
+    assert.ok(engineComp && appComp);
+    assert.equal(appComp.requires['asd20d-engine'], '0.2.0');
+    assert.equal(appComp.requires['idrive7-renderd'], '2.1.19');
+    assert.equal(appComp.requires['mgu-inputgate'], '1.1.0');
+    assert.ok(Array.isArray(repo.tools) && repo.tools.some((t) => t.id === 'idrive7-renderd'));
+    assert.ok(fs.existsSync(path.join(ROOT, 'kit', 'renderd', 'prebuilt', 'mgu-renderd')));
+});
+
+test('strict Node 8 / ES2017 syntax audit for ALL apps/asd20d/*.js', () => {
     const files = fs.readdirSync(APP_DIR).filter((f) => f.endsWith('.js'));
-    assert.ok(files.length >= 3);
+    assert.ok(files.length >= 7);
     for (const f of files) {
         const src = fs.readFileSync(path.join(APP_DIR, f), 'utf8');
-        // Strip single-line comments and strings roughly for token checks
-        const code = src.replace(/\/\/[^\n]*/g, '').replace(/'(?:\\.|[^'\\])*'/g, "''").replace(/"(?:\\.|[^"\\])*"/g, '""');
+        const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '').replace(/'(?:\\.|[^'\\])*'/g, "''").replace(/"(?:\\.|[^"\\])*"/g, '""');
         assert.equal(/\?\./.test(code), false, `${f}: optional chaining ?. forbidden in Node 8`);
         assert.equal(/\?\?/.test(code), false, `${f}: nullish coalescing ?? forbidden in Node 8`);
         assert.equal(/\.\.\.[A-Za-z_$]/.test(code), false, `${f}: object/array spread ... forbidden in Node 8`);

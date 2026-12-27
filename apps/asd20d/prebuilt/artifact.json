@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "id": "asd20d",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "mguHmi": [
     "ID7"
   ],
-  "sha256": "ecb4add88c73bdbd0d8d753bf9c80021418f460e10115d24f9c97ed1b5d13a93",
-  "sourceSha256": "227e944c7a442dbd6a434a1835f03e8ee256ee7b3fb21e22586c61534da1a73a"
+  "sha256": "56bfd3db5b02efaa7e054a876d8bb1f950000e9509c566486644727eae847d83",
+  "sourceSha256": "ffdca66c5ba1b6cbbe2b0a2d161a1aeabbcf308ec5e539045e2674539ef46bc4"
 }

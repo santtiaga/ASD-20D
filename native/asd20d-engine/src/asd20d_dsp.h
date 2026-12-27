@@ -1,6 +1,15 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 santtiaga (ASD-20D)
- * Pure-C two-band engine-order + dynamic-filter synthesizer for BMW B47D20.
+ *
+ * Pure-C 4-stem spatial Active Sound synthesizer for BMW G31/G30 LCI 520d
+ * (B47D20 MHEV + ZF 8HP + SA688 Harman Kardon):
+ *   - Stem 1 (body, 45-220 Hz): underseat subs, in-phase I6 body (2.0x suppressed)
+ *   - Stem 2 (rear_door, 140-420 Hz): quieter rear-door mid-lows (5 ms Haas delay)
+ *   - Stem 3 (roof_exhaust, 350-2200 Hz): rear roof/D-pillar exhaust highs via Logic 7
+ *     difference steering (8 ms Haas delay, slow bloom, sharp torque/pedal/shift cut)
+ *   - Stem 4 (turbo_intake, 900-6000 Hz): right tweeter + quieter center VTG turbo
+ *     whistle, intake rush, tip-in burst, and lift-off decompression flutter
+ *
  * Zero libm dependency, zero heap allocation, real-time safe.
  */
 #ifndef ASD20D_DSP_H
@@ -9,14 +18,23 @@
 #include "protocol.h"
 #include <stdint.h>
 
-#define ASD_ORDER_COUNT 8
-#define ASD_DECIM_TAPS  47
-#define ASD_DECIM_HIST  64 /* power of two ring */
+#define ASD_ORDER_COUNT   8
+#define ASD_DECIM_TAPS    47
+#define ASD_DECIM_HIST    64  /* power of two ring */
+#define ASD_RD_DELAY_MAX  256 /* power of two ring (~5.33 ms @ 48 kHz) */
+#define ASD_RF_DELAY_MAX  512 /* power of two ring (~10.67 ms @ 48 kHz) */
+#define ASD_RD_DELAY_SMP  240u /* 5.0 ms rear-door distance match */
+#define ASD_RF_DELAY_SMP  384u /* 8.0 ms roof/D-pillar Haas depth */
 
 typedef struct AsdBiquad {
     float b0, b1, b2, a1, a2;
     float z1, z2;
 } AsdBiquad;
+
+typedef struct AsdAllpass {
+    float c;
+    float z1;
+} AsdAllpass;
 
 typedef struct AsdPresetSpec {
     const char *name;
@@ -41,58 +59,97 @@ typedef struct AsdPresetSpec {
     float b1_release_s;
     float b2_attack_s;
     float b2_release_s;
+    float turbo_gain;
+    float turbo_base_hz;
+    float turbo_max_hz;
 } AsdPresetSpec;
 
 typedef struct AsdParams {
     uint8_t preset;
-    float   volume;         /* 0.0 .. 1.0 (daemon hard-caps at 0.70) */
-    float   hump_gain;      /* 0.0 .. 1.5 */
-    float   high_gain;      /* 0.0 .. 1.5 */
-    float   high_attack_s;  /* 0.10 .. 0.60 */
-    float   high_release_s; /* 0.02 .. 0.25 */
-    float   max_torque_nm;  /* 100 .. 1200 */
+    float   volume;           /* 0.0 .. 1.0 (daemon hard-caps at 0.70) */
+    float   hump_gain;        /* 0.0 .. 1.5 Stem 1 body */
+    float   high_gain;        /* 0.0 .. 1.5 Stem 3 roof exhaust */
+    float   spatial_rear_gain;/* 0.0 .. 1.5 rear steering depth */
+    float   rear_door_gain;   /* 0.0 .. 1.0 quieter rear-door mid-lows */
+    float   turbo_right_gain; /* 0.0 .. 1.5 right-tweeter + center turbo/intake */
+    float   high_attack_s;    /* 0.10 .. 0.60 */
+    float   high_release_s;   /* 0.02 .. 0.25 */
+    float   max_torque_nm;    /* 100 .. 1200 */
+    uint8_t logic7_matrix;    /* 0=plain stereo, 1=Logic 7 difference steering */
+    uint8_t auto_drive_mode;  /* 0=manual, 1=scale by BMW drive mode */
     uint8_t on;
 } AsdParams;
 
 typedef struct AsdTelemetry {
-    float rpm;
-    float rpm_rate;         /* rpm / s */
-    float torque_nm;
-    float torque_rate;      /* Nm / s */
-    float speed_kmh;
-    float load;             /* 0..1 */
-    float stale_s;
-    float stale_rpm_s;
-    float stale_torque_s;
-    float extrap_s;
-    int   cut_active;
+    float   rpm;
+    float   rpm_rate;       /* rpm / s */
+    float   torque_nm;
+    float   torque_rate;    /* Nm / s */
+    float   speed_kmh;
+    float   load;           /* 0..1 */
+    float   pedal_pct;      /* 0..100, or -1 if unavailable */
+    float   pedal_rate;     /* % / s */
+    float   boost_bar;      /* -1..5, or -1 if unavailable */
+    int8_t  gear;           /* -1=R, 0=N/P, 1..8, 127=unknown */
+    uint8_t drive_mode;     /* enum AsdDriveMode */
+    uint8_t engine_run;     /* 0=unk, 1=off, 2=starting, 3=running */
+    float   stale_s;
+    float   stale_rpm_s;
+    float   stale_torque_s;
+    float   stale_pedal_s;
+    float   extrap_s;
+    int     cut_active;
 } AsdTelemetry;
 
 typedef struct AsdDsp {
     AsdParams    params;
     AsdTelemetry tel;
-    double       crank_phase;   /* 0 .. 4*pi (720 deg 4-stroke cycle) */
+    double       crank_phase;     /* 0 .. 4*pi (720 deg 4-stroke cycle) */
+    double       turbo_phase;     /* 0 .. 2*pi VTG turbo whistle oscillator */
     float        env_master;
     float        env_b1;
     float        env_b2;
+    float        env_turbo;
+    float        tipin_pulse;
+    float        flutter_env;
+    float        flutter_phase;
     float        cut_hold_s;
     float        smooth_rpm;
     float        smooth_load;
+    float        smooth_boost;
     float        b1_lpf_fc;
     float        b2_lpf_fc;
+    float        turbo_hz;
+    /* Stem 1 (underseat body) */
     AsdBiquad    b1_hpf;
     AsdBiquad    b1_lpf1;
     AsdBiquad    b1_lpf2;
+    /* Stem 2 (rear-door mid-lows, 140-420 Hz) */
+    AsdBiquad    rd_hpf;
+    AsdBiquad    rd_lpf;
+    /* Stem 3 (roof exhaust highs, 350-2200 Hz stereo / <=1500 Hz mono) */
     AsdBiquad    b2_hpf;
     AsdBiquad    b2_lpf1;
     AsdBiquad    b2_lpf2;
     AsdBiquad    air_bp;
+    /* Stem 4 (right-tweeter + center turbo/intake, >=1400 Hz) */
+    AsdBiquad    intake_bp;
+    AsdBiquad    turbo_hpf;
+    /* Quadrature all-pass decorrelators for Logic 7 rear steering */
+    AsdAllpass   ap_l1, ap_l2;
+    AsdAllpass   ap_r1, ap_r2;
+    /* Haas delay lines */
+    float        rd_delay[ASD_RD_DELAY_MAX];
+    uint32_t     rd_pos;
+    float        rf_delay[ASD_RF_DELAY_MAX];
+    uint32_t     rf_pos;
     uint32_t     rng;
-    uint32_t     filter_tick;
     /* Diagnostic meters (0..1) */
     float        last_peak;
     float        last_b1_rms;
+    float        last_rear_rms;
     float        last_b2_rms;
+    float        last_turbo_rms;
     /* 47-tap linear-phase FIR 2x decimator (48k -> 24k) */
     float        decim_buf[ASD_DECIM_HIST];
     uint32_t     decim_pos;
@@ -114,21 +171,36 @@ void asd_dsp_set_params(AsdDsp *st, const AsdParams *p);
 void asd_dsp_feed(AsdDsp *st, float rpm, float torque_nm, float speed_kmh, float dt_s);
 void asd_dsp_feed_ex(AsdDsp *st, float rpm, float torque_nm, float speed_kmh,
                      float dt_rpm_s, float dt_torque_s, uint8_t fresh_mask);
+void asd_dsp_feed_predictive(AsdDsp *st, float pedal_pct, float dt_pedal_s,
+                             float boost_bar, int8_t gear, uint8_t drive_mode,
+                             uint8_t engine_run, uint8_t flags2);
 void asd_dsp_advance_stale(AsdDsp *st, float dt_s);
 
-/* Render `frames` samples (48 kHz mono float in [-1, 1], soft-limited). */
+/* Render `frames` pre-matrix mono samples (48 kHz float in [-1, 1], mono-safe). */
 void asd_dsp_render_48k(AsdDsp *st, float *out, uint32_t frames);
 
-/* Render `frames` 48 kHz float samples -> 24 kHz mono S16_LE (`frames/2` samples). */
+/* Render `out_frames` 24 kHz mono S16_LE (smartx_overlay, pre-matrix mono-safe). */
 void asd_dsp_render_24k_s16(AsdDsp *st, int16_t *out, uint32_t out_frames);
 
-/* Render `frames` 48 kHz float samples -> 48 kHz stereo S16_LE (`frames * 2` int16). */
+/* Render `frames` 48 kHz stereo float (`frames * 2`, Logic 7 spatial matrix). */
+void asd_dsp_render_48k_stereo_f32(AsdDsp *st, float *out_lr, uint32_t frames);
+
+/* Render `frames` 48 kHz stereo S16_LE (`frames * 2` int16, Logic 7 matrix). */
 void asd_dsp_render_48k_stereo_s16(AsdDsp *st, int16_t *out, uint32_t frames);
+
+/* Render `frames` discrete 5.1 (FL,FR,FC,LFE,RL,RR) 48 kHz S16_LE (`frames * 6` int16). */
+void asd_dsp_render_48k_51_s16(AsdDsp *st, int16_t *out, uint32_t frames);
+
+/* Render isolated single stem into 48 kHz stereo float for acoustic verification tests.
+ * stem: 1=body, 2=rear_door, 3=roof_exhaust, 4=turbo_intake. */
+void asd_dsp_render_stem_stereo_f32(AsdDsp *st, float *out_lr, uint32_t frames, int stem);
 
 /* Decimate `2 * out_frames` samples from 48 kHz to 24 kHz using 47-tap FIR. */
 void asd_decim_2x(AsdDsp *st, const float *in48, float *out24, uint32_t out_frames);
 
 /* Built-in B47D20 + ZF 8HP drive cycle generator for bench/demo (time in seconds). */
 void asd_demo_step(float t_s, float *rpm_out, float *torque_out, float *speed_out);
+void asd_demo_step_ex(float t_s, float *rpm_out, float *torque_out, float *speed_out,
+                      float *pedal_out, float *boost_out, int8_t *gear_out);
 
 #endif /* ASD20D_DSP_H */

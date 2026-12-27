@@ -1,6 +1,6 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// Binary Unix-socket client for native asd20d-engine (Node 8 / ES2017 compatible).
+// Binary Unix-socket client for native asd20d-engine v0.2.0 (Node 8 / ES2017 compatible).
 const net = require('net');
 
 const DEFAULT_SOCKET = '/run/asd20d/engine.sock';
@@ -22,6 +22,15 @@ const FRESH_RPM = 1;
 const FRESH_TORQUE = 2;
 const FRESH_BOTH = 3;
 
+const FLAG2_PEDAL_FRESH = 1;
+const FLAG2_BOOST_FRESH = 2;
+const FLAG2_LOGIC7 = 4;
+const FLAG2_AUTO_MODE = 8;
+
+const PEDAL_UNAVAIL = 255;
+const BOOST_UNAVAIL = 255;
+const GEAR_UNKNOWN = 127;
+
 function clampNum(v, lo, hi, fallback) {
     var n = Number(v);
     if (!isFinite(n)) return fallback;
@@ -33,6 +42,30 @@ function clampNum(v, lo, hi, fallback) {
 function packAsk(a) {
     var buf = Buffer.alloc(ASK_SIZE);
     var fresh = typeof a.fresh === 'number' ? (a.fresh & 3) : (a.fresh ? FRESH_BOTH : 0);
+    var outMode = (a.outputMode === 1 || a.outputMode === 2) ? a.outputMode : 0;
+
+    var pedalByte = PEDAL_UNAVAIL;
+    if (typeof a.pedalPct === 'number' && isFinite(a.pedalPct) && a.pedalPct >= 0) {
+        pedalByte = Math.round(clampNum(a.pedalPct, 0, 100, 0));
+    }
+    var boostByte = BOOST_UNAVAIL;
+    if (typeof a.boostBar === 'number' && isFinite(a.boostBar) && a.boostBar >= 0) {
+        boostByte = Math.round(clampNum(a.boostBar / 0.02, 0, 250, 0));
+    }
+    var gearByte = GEAR_UNKNOWN;
+    if (typeof a.gear === 'number' && isFinite(a.gear) && a.gear >= -1 && a.gear <= 10) {
+        gearByte = Math.round(a.gear);
+    }
+    var flags2 = 0;
+    if (typeof a.flags2 === 'number') {
+        flags2 = a.flags2 & 0xFF;
+    } else {
+        if (a.pedalFresh) flags2 |= FLAG2_PEDAL_FRESH;
+        if (a.boostFresh) flags2 |= FLAG2_BOOST_FRESH;
+        if (a.logic7 !== false) flags2 |= FLAG2_LOGIC7;
+        if (a.autoDriveMode !== false) flags2 |= FLAG2_AUTO_MODE;
+    }
+
     buf.writeUInt32LE(ASK_MAGIC, 0);
     buf.writeFloatLE(clampNum(a.rpm, 0, 9000, 0), 4);
     buf.writeFloatLE(clampNum(a.torqueNm, -200, 1200, 0), 8);
@@ -42,13 +75,24 @@ function packAsk(a) {
     buf.writeUInt8(a.on ? 1 : 0, 24);
     buf.writeUInt8(fresh, 25);
     buf.writeUInt8(Math.round(clampNum(a.preset, 0, 3, 0)), 26);
-    buf.writeUInt8(a.outputMode === 1 ? 1 : 0, 27);
+    buf.writeUInt8(outMode, 27);
     buf.writeUInt8(Math.round(clampNum(a.volume, 0, 100, 55)), 28);
     buf.writeUInt8(Math.round(clampNum(a.humpPct, 0, 150, 100)), 29);
     buf.writeUInt8(Math.round(clampNum(a.highPct, 0, 150, 100)), 30);
     buf.writeUInt8(Math.round(clampNum(a.highAttackMs, 100, 600, 300) / 10), 31);
     buf.writeUInt8(Math.round(clampNum(a.highReleaseMs, 20, 250, 50) / 10), 32);
     buf.writeFloatLE(clampNum(a.dtTorqueS, 0, 2.0, 0), 33);
+    buf.writeUInt8(pedalByte, 37);
+    buf.writeUInt8(boostByte, 38);
+    buf.writeInt8(gearByte, 39);
+    buf.writeUInt8(Math.round(clampNum(a.driveMode, 0, 3, 0)), 40);
+    buf.writeUInt8(Math.round(clampNum(a.engineRun, 0, 3, 0)), 41);
+    buf.writeUInt8(Math.round(clampNum(a.spatialRearPct, 0, 150, 100)), 42);
+    buf.writeUInt8(Math.round(clampNum(a.rearDoorPct, 0, 100, 60)), 43);
+    buf.writeUInt8(Math.round(clampNum(a.turboRightPct, 0, 150, 85)), 44);
+    buf.writeUInt8(Math.round(clampNum(a.dtPedalMs, 0, 250, 0)), 45);
+    buf.writeUInt8(flags2, 46);
+    buf.writeUInt8(0, 47);
     return buf;
 }
 
@@ -65,10 +109,13 @@ function parseSay(buf) {
         band1Pct: buf.readUInt8(8),
         band2Pct: buf.readUInt8(9),
         presetCount: buf.readUInt8(10),
+        turboPct: buf.readUInt8(11),
         underruns: buf.readUInt32LE(12),
         effRpm: buf.readFloatLE(16),
         maxBlockUs: buf.readUInt32LE(20),
-        mixedBlocks: buf.readUInt32LE(24)
+        mixedBlocks: buf.readUInt32LE(24),
+        cutActive: buf.readUInt8(28) === 1,
+        rearPct: buf.readUInt8(29)
     };
 }
 
@@ -172,5 +219,12 @@ module.exports = {
     STATE_NAMES: STATE_NAMES,
     FRESH_RPM: FRESH_RPM,
     FRESH_TORQUE: FRESH_TORQUE,
-    FRESH_BOTH: FRESH_BOTH
+    FRESH_BOTH: FRESH_BOTH,
+    FLAG2_PEDAL_FRESH: FLAG2_PEDAL_FRESH,
+    FLAG2_BOOST_FRESH: FLAG2_BOOST_FRESH,
+    FLAG2_LOGIC7: FLAG2_LOGIC7,
+    FLAG2_AUTO_MODE: FLAG2_AUTO_MODE,
+    PEDAL_UNAVAIL: PEDAL_UNAVAIL,
+    BOOST_UNAVAIL: BOOST_UNAVAIL,
+    GEAR_UNKNOWN: GEAR_UNKNOWN
 };

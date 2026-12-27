@@ -1,19 +1,26 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// GENIVI AudioManager router for OAPGenericOverlay (1048) -> MediaSink_Front (1024).
+// GENIVI AudioManager router supporting:
+//   - mode 0 (smartx_overlay): OAPGenericOverlay (1048) -> MediaSink_Front (1024)
+//   - mode 2 (smartx_stereo):  CarLifeMedia (287) -> MediaSink_Front (1024),
+//       ONLY when MediaSink_Front has no other active entertainment source.
+// Also inspects active sources to detect PDC/chime/nav/voice/phone prompts.
 // Safety rules:
 //   - Never sets or alters system volume.
 //   - Only disconnects a connection ID created and confirmed by this app (persisted in route-open.json).
-//   - Gracefully reports refusal reasons so the user can switch to CarPlay Mix fallback.
 // Strict Node 8 / ES2017 compatible.
 const fs = require('fs');
 const path = require('path');
 
 const AM_IFACE = 'org.genivi.am.commandinterface.CommandControl';
 const OVERLAY_SOURCE_ID = 1048;
+const STEREO_SOURCE_ID = 287;
 const FRONT_SINK_ID = 1024;
 const CALL_TIMEOUT_MS = 3500;
 const ERR_OK = 0;
+
+const ALWAYS_PROMPT_RE = /pdc|park|warn|gong|chime|alarm|emerg|ecall/i;
+const SPEECH_PROMPT_RE = /nav|guid|speech|voice|sds|tts|dialog|phone|call|ringt|traffic|announc|notif|message|sms|interrupt/i;
 
 function extractList(reply) {
     if (Array.isArray(reply)) return reply;
@@ -43,6 +50,17 @@ function connIdOf(reply) {
     return 0;
 }
 
+function isConnectedState(cs) {
+    return cs === 2 || cs === 'CS_CONNECTED';
+}
+
+function isPromptSourceName(name) {
+    var n = String(name || '');
+    if (!n) return false;
+    if (ALWAYS_PROMPT_RE.test(n)) return true;
+    return SPEECH_PROMPT_RE.test(n) && !/media|entertain/i.test(n);
+}
+
 function OverlayRoute(opts) {
     var o = opts || {};
     this.signals = o.signals;
@@ -50,10 +68,12 @@ function OverlayRoute(opts) {
     this.notePath = o.dataDir ? path.join(o.dataDir, 'route-open.json') : null;
     this.proxy = null;
     this.ownedId = 0;
+    this.ownedSource = 0;
     this.state = 'idle';
     this.why = '';
     this.busy = false;
     this.lastActiveOther = '';
+    this.activePrompt = '';
 }
 
 OverlayRoute.prototype._loadNote = function () {
@@ -66,11 +86,15 @@ OverlayRoute.prototype._loadNote = function () {
     }
 };
 
-OverlayRoute.prototype._saveNote = function (id) {
+OverlayRoute.prototype._saveNote = function (id, sourceId) {
     if (!this.notePath) return;
     try {
         if (id > 0) {
-            fs.writeFileSync(this.notePath, JSON.stringify({ mainConnectionID: id, source: OVERLAY_SOURCE_ID, sink: FRONT_SINK_ID }));
+            fs.writeFileSync(this.notePath, JSON.stringify({
+                mainConnectionID: id,
+                source: sourceId || OVERLAY_SOURCE_ID,
+                sink: FRONT_SINK_ID
+            }));
         } else if (fs.existsSync(this.notePath)) {
             fs.unlinkSync(this.notePath);
         }
@@ -120,47 +144,85 @@ OverlayRoute.prototype.inspect = function () {
             if (s && s.sourceID !== undefined) srcName[s.sourceID] = String(s.name || s.sourceID);
         }
         var active = [];
+        var frontBusy = [];
+        var promptName = '';
         for (var j = 0; j < conns.length; j++) {
             var c = conns[j];
-            if (!c) continue;
-            var cs = c.connectionState;
-            if (cs === 2 || cs === 'CS_CONNECTED') {
-                active.push(srcName[c.sourceID] || String(c.sourceID));
+            if (!c || !isConnectedState(c.connectionState)) continue;
+            var nm = srcName[c.sourceID] || String(c.sourceID);
+            active.push(nm);
+            var cid = connIdOf(c);
+            var isOurs = (self.ownedId > 0 && cid === self.ownedId) ||
+                         (c.sourceID === OVERLAY_SOURCE_ID || (self.ownedSource === STEREO_SOURCE_ID && c.sourceID === STEREO_SOURCE_ID));
+            if (!isOurs) {
+                if (c.sinkID === FRONT_SINK_ID || c.sinkID === undefined) {
+                    frontBusy.push(nm);
+                }
+                if (!promptName && isPromptSourceName(nm)) {
+                    promptName = nm;
+                }
             }
         }
         self.lastActiveOther = active.join(', ');
-        return { sources: sources, connections: conns, activeNames: active };
+        self.activePrompt = promptName;
+        return { sources: sources, connections: conns, activeNames: active, frontBusy: frontBusy, prompt: promptName };
     });
 };
 
-OverlayRoute.prototype.connect = function () {
+OverlayRoute.prototype.connect = function (sourceId) {
     var self = this;
-    if (this.ownedId > 0 || this.busy) return Promise.resolve(this.ownedId > 0);
+    var targetSrc = sourceId === STEREO_SOURCE_ID ? STEREO_SOURCE_ID : OVERLAY_SOURCE_ID;
+    if (this.ownedId > 0 && this.ownedSource === targetSrc) return Promise.resolve(true);
+    if (this.busy) return Promise.resolve(false);
     this.busy = true;
     this.state = 'joining';
     this.why = '';
 
-    return this._ensureProxy().then(function (p) {
+    var prep = Promise.resolve();
+    if (this.ownedId > 0 && this.ownedSource !== targetSrc) {
+        prep = this.disconnect();
+    }
+
+    return prep.then(function () {
+        if (targetSrc === STEREO_SOURCE_ID) {
+            return self.inspect().then(function (info) {
+                if (info.frontBusy && info.frontBusy.length > 0) {
+                    self.busy = false;
+                    self.state = 'refused';
+                    self.why = 'MediaSink_Front busy (' + info.frontBusy.join(', ') + ')';
+                    self.log.warn('stereo route skipped: ' + self.why);
+                    return null;
+                }
+                return self._ensureProxy();
+            }, function () {
+                return self._ensureProxy();
+            });
+        }
+        return self._ensureProxy();
+    }).then(function (p) {
+        if (!p) return null;
         return self.signals.call(p, 'connect', {
-            sourceID: OVERLAY_SOURCE_ID,
+            sourceID: targetSrc,
             sinkID: FRONT_SINK_ID
         }, CALL_TIMEOUT_MS);
     }).then(function (reply) {
         self.busy = false;
+        if (!reply) return false;
         var code = errorCodeOf(reply);
         if (code !== ERR_OK) {
             self.state = 'refused';
             self.why = 'AudioManager error ' + code + ' (try CarPlay Mix fallback)';
-            self.log.warn('overlay connect refused: ' + self.why);
+            self.log.warn('route connect refused: ' + self.why);
             return false;
         }
         var cid = connIdOf(reply);
         if (cid > 0) {
             self.ownedId = cid;
-            self._saveNote(cid);
+            self.ownedSource = targetSrc;
+            self._saveNote(cid, targetSrc);
             self.state = 'joined';
             self.why = '';
-            self.log.info('overlay connected id=' + cid);
+            self.log.info('route connected src=' + targetSrc + ' id=' + cid);
             return true;
         }
         self.state = 'refused';
@@ -170,7 +232,7 @@ OverlayRoute.prototype.connect = function () {
         self.busy = false;
         self.state = 'unavailable';
         self.why = err && err.message ? err.message : String(err);
-        self.log.warn('overlay connect error: ' + self.why);
+        self.log.warn('route connect error: ' + self.why);
         return false;
     });
 };
@@ -180,9 +242,11 @@ OverlayRoute.prototype.disconnect = function () {
     var cid = this.ownedId;
     if (!cid) {
         this.state = 'idle';
+        this.ownedSource = 0;
         return Promise.resolve(true);
     }
     this.ownedId = 0;
+    this.ownedSource = 0;
     this._saveNote(0);
     return this._ensureProxy().then(function (p) {
         return self.signals.call(p, 'disconnect', { mainConnectionID: cid }, CALL_TIMEOUT_MS);
@@ -200,5 +264,7 @@ module.exports = {
     OverlayRoute: OverlayRoute,
     AM_IFACE: AM_IFACE,
     OVERLAY_SOURCE_ID: OVERLAY_SOURCE_ID,
-    FRONT_SINK_ID: FRONT_SINK_ID
+    STEREO_SOURCE_ID: STEREO_SOURCE_ID,
+    FRONT_SINK_ID: FRONT_SINK_ID,
+    isPromptSourceName: isPromptSourceName
 };

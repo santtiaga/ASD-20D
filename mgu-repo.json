@@ -19,7 +19,9 @@
         "ID7"
       ],
       "requires": {
-        "asd20d-engine": "0.1.0"
+        "asd20d-engine": "0.2.0",
+        "idrive7-renderd": "2.1.19",
+        "mgu-inputgate": "1.1.0"
       },
       "build": {
         "node": "tools/prebuilt.js",
@@ -29,6 +31,41 @@
           "{version}"
         ],
         "output": "{dir}/prebuilt/{id}@{version}.tgz"
+      }
+    }
+  ],
+  "tools": [
+    {
+      "id": "idrive7-renderd",
+      "path": "kit/renderd/prebuilt",
+      "title": "GPU renderer",
+      "description": "GPU renderer for the ASD 20d MGU22 (ID8) 60 fps UI",
+      "provides": "renderer",
+      "mguHmi": [
+        "ID7",
+        "ID8"
+      ]
+    },
+    {
+      "id": "mgu-inputgate",
+      "path": "kit/renderd/prebuilt",
+      "version": "1.1.0",
+      "title": "Controller gate",
+      "description": "Routes iDrive controller input to full-screen apps; loads into the HMI at the next head-unit start",
+      "needs": [
+        "renderer"
+      ],
+      "optional": false,
+      "mguHmi": [
+        "ID7"
+      ],
+      "preload": {
+        "library": "mgu-inputgate.so",
+        "unit": "hmi.service",
+        "process": "HmiMain3D",
+        "strikes": 2,
+        "checkAfterSeconds": 120,
+        "healthySeconds": 60
       }
     }
   ]

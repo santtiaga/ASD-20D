@@ -1,0 +1,393 @@
+'use strict';
+// SPDX-License-Identifier: MIT
+// MGU22 (iDrive 8) 60 fps GPU + software fallback UI for ASD-20D v0.2.0.
+// Built directly on the OEM visual system from santtiaga/25-IHKA
+// (mgu22_theme.js, mgu22_assets.js, scale_geometry.js).
+// Strict Node 8 / ES2017 compatible.
+var MGU22 = require('./mgu22_theme');
+var { temperatureTickPolygons } = require('./scale_geometry');
+
+var TABS = [
+    { id: 'sound',   icon: 'fan_filled',     shortLabel: 'Sound',   label: 'Sound Control' },
+    { id: 'stage',   icon: 'air_dist',       shortLabel: 'Stage',   label: 'G31 SA688 Stage' },
+    { id: 'signals', icon: 'vehicle_status', shortLabel: 'Signals', label: 'Predictive Signals' },
+    { id: 'debug',   icon: 'wrench',         shortLabel: 'Debug',   label: 'Diagnostics' }
+];
+
+var OUTPUT_SHORT = ['24k Overlay', 'CarPlay Mix', '48k Logic 7'];
+var MODE_LABELS = ['COMFORT', 'ECO PRO', 'SPORT', 'SPORT+'];
+
+var VOLUME_STEPS = 25;
+var VOL_RECT = {
+    boxX: 284,
+    boxY: 238,
+    boxW: 1264,
+    boxH: 76,
+    left: 312,
+    right: 1520,
+    y: 268
+};
+
+function rgba(hex, a) {
+    var s = String(hex || '#ffffff').replace('#', '');
+    var r = parseInt(s.slice(0, 2), 16) || 0;
+    var g = parseInt(s.slice(2, 4), 16) || 0;
+    var b = parseInt(s.slice(4, 6), 16) || 0;
+    var al = Math.max(0, Math.min(255, Math.round(a * 255)));
+    return [r, g, b, al];
+}
+
+function clamp(v, lo, hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+function gearText(g) {
+    if (g === -1) return 'R';
+    if (g === 0) return 'N/P';
+    if (typeof g === 'number' && g >= 1 && g <= 10) return 'G' + g;
+    return '--';
+}
+
+function drawLevelBar(cv, t, x, y, w, h, label, pct, color) {
+    var p = clamp(Number(pct) || 0, 0, 100);
+    var fillW = Math.round((w - 2) * (p / 100));
+    cv.text(String(label).toUpperCase(), x, y - 6, 11, t.dim, { font: 'bold', spacing: 0.6 });
+    cv.text(Math.round(p) + '%', x + w, y - 6, 11, p > 2 ? t.text : t.off, { align: 'right', font: 'bold' });
+    cv.roundRect(x, y, w, h, 3, rgba(MGU22.SEMANTIC.sliderGrid, 0.85));
+    cv.strokeRoundRect(x, y, w, h, 3, 1, rgba(MGU22.SEMANTIC.drawerE1, 0.45));
+    if (fillW > 2) {
+        cv.roundRect(x + 1, y + 1, fillW, h - 2, 2, color);
+    }
+}
+
+function renderSoundTab(cv, t, vm, actions) {
+    var p = MGU22.LAYOUT.panel;
+    var innerX = p.x + p.padX;
+    var eng = vm.engine;
+    var active = vm.soundOn || vm.demoActive;
+
+    // Row 1: Status pills (Engine state + Drive Mode + Shift-Cut indicator)
+    var stLabel = vm.muteReason ? ('MUTED: ' + vm.muteReason)
+        : vm.demoActive ? 'DEMO 8s'
+        : (eng ? (eng.state.toUpperCase() + ' · ' + OUTPUT_SHORT[vm.outputMode]) : (vm.engineConnected ? 'LINKED' : 'ENGINE OFFLINE'));
+    var stKind = vm.muteReason ? 'warning'
+        : (vm.demoActive ? 'accent'
+        : (eng && eng.state === 'running' ? 'live' : (vm.engineConnected ? 'accent' : 'error')));
+
+    MGU22.drawStatusPill(cv, t, innerX, 114, 388, stLabel, stKind, vm.muteReason ? 'warning' : 'fan_filled');
+    MGU22.drawStatusPill(cv, t, innerX + 404, 114, 210, MODE_LABELS[vm.driveMode] || 'COMFORT',
+        vm.driveMode >= 2 ? 'error' : (vm.driveMode === 1 ? 'live' : 'accent'), 'auto');
+    if (eng && eng.cutActive) {
+        MGU22.drawStatusPill(cv, t, innerX + 630, 114, 190, 'SHIFT CUT', 'warning', 'warning');
+    } else {
+        MGU22.drawStatusPill(cv, t, innerX + 630, 114, 190, vm.logic7 ? 'LOGIC 7' : 'STEREO', 'accent', 'sync');
+    }
+    MGU22.drawStatusPill(cv, t, innerX + 836, 114, 428,
+        'PRESET: ' + vm.presetName.toUpperCase(), active ? 'live' : 'info', 'air_dist');
+
+    // Row 2: 4 MGU22 glass metric cards
+    var cardW = 304;
+    var cardGap = 16;
+    var cardY = 156;
+    var cardH = 74;
+    var rpmVal = Math.round(eng && eng.effRpm > 0 ? eng.effRpm : vm.rpm);
+    var tqVal = vm.torqueLive ? Math.round(vm.torqueNm) : Math.round(vm.estTorqueNm);
+    var boostVal = vm.boostBar >= 0 ? vm.boostBar.toFixed(2) : '--';
+    var pedVal = vm.pedalPct >= 0 ? (Math.round(vm.pedalPct) + '% · ' + gearText(vm.gear)) : ('-- · ' + gearText(vm.gear));
+
+    MGU22.drawDrawerCard(cv, t, innerX + 0 * (cardW + cardGap), cardY, cardW, cardH, { alpha: 0.65 });
+    MGU22.drawSectionLabel(cv, t, innerX + 14, cardY + 20, 'RPM');
+    cv.text(String(rpmVal), innerX + 14, cardY + 56, 30, t.text, { font: 'bold' });
+    cv.text(vm.engineRun === 1 ? 'SEGELN' : 'B47D20', innerX + cardW - 14, cardY + 56, 12,
+        vm.engineRun === 1 ? t.warn : t.dim, { align: 'right', font: 'bold' });
+
+    var c2x = innerX + 1 * (cardW + cardGap);
+    MGU22.drawDrawerCard(cv, t, c2x, cardY, cardW, cardH, { alpha: 0.65 });
+    MGU22.drawSectionLabel(cv, t, c2x + 14, cardY + 20, vm.torqueLive ? 'TORQUE (FES)' : 'TORQUE (ACCEL)');
+    cv.text(String(tqVal), c2x + 14, cardY + 56, 30, t.text, { font: 'bold' });
+    cv.text('Nm', c2x + cardW - 14, cardY + 56, 12, t.dim, { align: 'right', font: 'bold' });
+
+    var c3x = innerX + 2 * (cardW + cardGap);
+    MGU22.drawDrawerCard(cv, t, c3x, cardY, cardW, cardH, { alpha: 0.65 });
+    MGU22.drawSectionLabel(cv, t, c3x + 14, cardY + 20, 'BOOST (VTG)');
+    cv.text(String(boostVal), c3x + 14, cardY + 56, 30, t.text, { font: 'bold' });
+    cv.text('bar', c3x + cardW - 14, cardY + 56, 12, t.dim, { align: 'right', font: 'bold' });
+
+    var c4x = innerX + 3 * (cardW + cardGap);
+    MGU22.drawDrawerCard(cv, t, c4x, cardY, cardW, cardH, { alpha: 0.65 });
+    MGU22.drawSectionLabel(cv, t, c4x + 14, cardY + 20, 'PEDAL · GEAR');
+    cv.text(pedVal, c4x + 14, cardY + 56, 26, vm.pedalState === 'jumped' ? t.warn : t.text, { font: 'bold' });
+
+    // Row 3: 25-segment MGU22 parallelogram master intensity scale (from 25-IHKA scale_geometry.js)
+    var rt = VOL_RECT;
+    var volFrac = clamp((vm.volume - 10) / 90, 0, 1);
+    var selIdx = Math.round(volFrac * (VOLUME_STEPS - 1));
+    var markerX = rt.left + (rt.right - rt.left) * volFrac;
+    var segH = 14;
+
+    cv.roundRect(rt.boxX, rt.boxY, rt.boxW, rt.boxH, 8, rgba(MGU22.SEMANTIC.sliderGrid, active ? 0.60 : 0.36));
+    cv.rampRect(rt.boxX + 16, rt.boxY, rt.boxW - 32, 1.5, 0.75, [
+        rgba(MGU22.SEMANTIC.drawerE2, 0),
+        rgba(MGU22.SEMANTIC.drawerE2, active ? 0.32 : 0.14),
+        rgba(MGU22.SEMANTIC.drawerE2, 0)
+    ]);
+
+    if (vm.volEditing) {
+        var coneW = 320;
+        var coneX = Math.max(rt.boxX + 4, Math.min(rt.boxX + rt.boxW - coneW - 4, Math.round(markerX - coneW / 2)));
+        MGU22.drawSprite(cv, 'surfaces', 'card_glow_top', coneX, rt.boxY + 1, coneW, 32, rgba(t.cursorA1, 0.45));
+    }
+
+    var marks = temperatureTickPolygons({
+        left: rt.left, right: rt.right, top: rt.y,
+        count: VOLUME_STEPS, gap: 2, height: segH, skew: segH
+    });
+    for (var i = 0; i < marks.length; i++) {
+        var frac = i / (VOLUME_STEPS - 1);
+        var lit = i <= selIdx;
+        var col = MGU22.segmentGradientColor(frac, active && lit, active && i === selIdx);
+        cv.quad(marks[i], col);
+    }
+    cv.fillRect(rt.left, rt.y + segH + 1, rt.right - rt.left, 1, rgba('#060a10', 0.72));
+
+    // Analytic anti-aliased OEM vector pointer
+    cv.quad([
+        [markerX - 12, rt.y - 17],
+        [markerX + 12, rt.y - 17],
+        [markerX + 1.2, rt.y - 4],
+        [markerX - 1.2, rt.y - 4]
+    ], active ? t.cursorA0 : rgba(MGU22.SEMANTIC.climateFrame4, 0.74));
+
+    cv.text('MASTER VOLUME', rt.left, rt.boxY + 18, 11, t.dim, { font: 'bold', spacing: 0.7 });
+    cv.text(Math.round(vm.volume) + '%', rt.right, rt.boxY + 18, 13, active ? t.text : t.dim, { align: 'right', font: 'bold' });
+    cv.text('10%', rt.left, rt.boxY + rt.boxH - 10, 12, rgba(MGU22.SEMANTIC.inactive, 0.72), { font: 'bold' });
+    cv.text('100%', rt.right, rt.boxY + rt.boxH - 10, 12, rgba(MGU22.SEMANTIC.inactive, 0.72), { align: 'right', font: 'bold' });
+
+    if (cv && typeof cv.target === 'function') {
+        cv.target(rt.boxX, rt.boxY, rt.boxW, rt.boxH, actions.toggleVolEdit, 'vol_scale', 8, {
+            first: true,
+            focusStyle: 'mgu22_glow',
+            focusColors: { a0: t.cursorA0, a1: t.cursorA1, a2: t.cursorA2, edge: t.edgeE2 },
+            anchorFrac: volFrac,
+            anchorPad: rt.left - rt.boxX,
+            onStep: actions.stepVolume,
+            onExit: actions.exitVolEdit,
+            isEditing: function () { return !!vm.volEditing; }
+        });
+    }
+
+    // Row 4: Compact 4-stem live level strip
+    var bw = 300;
+    var bg = 21;
+    var by = 338;
+    drawLevelBar(cv, t, innerX + 0 * (bw + bg), by, bw, 10, 'Sub Body 45-220 Hz', eng ? eng.band1Pct : 0, t.accent);
+    drawLevelBar(cv, t, innerX + 1 * (bw + bg), by, bw, 10, 'Rear Doors 140-420 Hz', eng ? eng.rearPct : 0, '#6ad97d');
+    drawLevelBar(cv, t, innerX + 2 * (bw + bg), by, bw, 10, 'Roof Exhaust 350-2200 Hz', eng ? eng.band2Pct : 0, t.hot);
+    drawLevelBar(cv, t, innerX + 3 * (bw + bg), by, bw, 10, 'R-Turbo / Intake', eng ? eng.turboPct : 0, t.warn);
+
+    // Hairline + 4 Native MGU22 Chrome Trapezoid Buttons (243x87 px)
+    cv.fillRect(innerX, 366, p.w - p.padX * 2, 1, rgba(MGU22.SEMANTIC.drawerE1, 0.42));
+    var tileScale = 1.5;
+    var tileW = Math.round(162 * tileScale);
+    var tileGap = 40;
+    var tileY = 386;
+    var startX = p.x + Math.round((p.w - (4 * tileW + 3 * tileGap)) / 2);
+
+    MGU22.drawClimateChromeTile(cv, t, startX + 0 * (tileW + tileGap), tileY,
+        'fan_filled', vm.soundOn ? 'SOUND ON' : 'SOUND OFF', '', vm.soundOn, t.ok,
+        { scale: tileScale, key: 'btn_toggle', onClick: actions.toggleSound });
+    MGU22.drawClimateChromeTile(cv, t, startX + 1 * (tileW + tileGap), tileY,
+        'air_dist', 'PRESET', vm.presetName, true, t.accent,
+        { scale: tileScale, key: 'btn_preset', onClick: actions.cyclePreset });
+    MGU22.drawClimateChromeTile(cv, t, startX + 2 * (tileW + tileGap), tileY,
+        'auto', 'DEMO 8S', vm.demoActive ? 'RUNNING' : '', vm.demoActive, t.warn,
+        { scale: tileScale, key: 'btn_demo', onClick: actions.runDemo });
+    MGU22.drawClimateChromeTile(cv, t, startX + 3 * (tileW + tileGap), tileY,
+        'sync', 'OUTPUT', OUTPUT_SHORT[vm.outputMode], false, t.accent,
+        { scale: tileScale, key: 'btn_output', onClick: actions.cycleOutput });
+}
+
+function drawSpeakerNode(cv, t, cx, cy, w, h, label, pct, color) {
+    var intensity = clamp((Number(pct) || 0) / 100, 0, 1);
+    var x = Math.round(cx - w / 2);
+    var y = Math.round(cy - h / 2);
+    cv.roundRect(x, y, w, h, 5, rgba(color, 0.14 + intensity * 0.42));
+    cv.strokeRoundRect(x, y, w, h, 5, intensity > 0.25 ? 2 : 1, rgba(color, 0.48 + intensity * 0.50));
+    cv.text(label, cx, cy + 4, 10, t.text, { align: 'center', font: 'bold' });
+}
+
+function renderStageTab(cv, t, vm, actions) {
+    var p = MGU22.LAYOUT.panel;
+    var innerX = p.x + p.padX;
+    var eng = vm.engine;
+    var b1 = eng ? eng.band1Pct : 0;
+    var rd = eng ? eng.rearPct : 0;
+    var b2 = eng ? eng.band2Pct : 0;
+    var tb = eng ? eng.turboPct : 0;
+
+    // Left card: Top-down G31 Touring SA688 Harman Kardon cabin acoustic map
+    var mapX = innerX;
+    var mapY = 116;
+    var mapW = 540;
+    var mapH = 242;
+    MGU22.drawDrawerCard(cv, t, mapX, mapY, mapW, mapH, { alpha: 0.72, glow: false });
+    MGU22.drawSectionLabel(cv, t, mapX + 16, mapY + 22, 'G31 TOURING SA688 · LOGIC 7 MAP (TOP VIEW)');
+
+    // Cabin silhouette (front = left, rear roof/D-pillar = right)
+    var cx0 = mapX + 54;
+    var cy0 = mapY + 46;
+    var cw = 432;
+    var ch = 162;
+    cv.roundRect(cx0, cy0, cw, ch, 26, rgba(MGU22.SEMANTIC.sliderGrid, 0.78));
+    cv.strokeRoundRect(cx0, cy0, cw, ch, 26, 2, rgba(MGU22.SEMANTIC.drawerE2, 0.36));
+    cv.text('FRONT', cx0 + 18, cy0 + ch / 2 + 4, 10, t.off, { font: 'bold', spacing: 0.8 });
+    cv.text('REAR', cx0 + cw - 18, cy0 + ch / 2 + 4, 10, t.off, { align: 'right', font: 'bold', spacing: 0.8 });
+
+    // Front Center (quieter turbo bleed) & Front Right tweeter (main VTG turbo/intake)
+    drawSpeakerNode(cv, t, cx0 + 74, cy0 + ch / 2, 74, 24, 'CTR -12dB', Math.round(tb * 0.45), t.warn);
+    drawSpeakerNode(cv, t, cx0 + 82, cy0 + ch - 24, 92, 26, 'FR TURBO', tb, t.warn);
+    drawSpeakerNode(cv, t, cx0 + 82, cy0 + 24, 68, 22, 'FL', Math.round(b1 * 0.25), t.dim);
+
+    // Underseat woofers (Stem 1 in-phase body)
+    drawSpeakerNode(cv, t, cx0 + 190, cy0 + 44, 86, 28, 'SUB L', b1, t.accent);
+    drawSpeakerNode(cv, t, cx0 + 190, cy0 + ch - 44, 86, 28, 'SUB R', b1, t.accent);
+
+    // Rear doors (Stem 2 mid-low, quieter -5 dB, 5 ms delay)
+    drawSpeakerNode(cv, t, cx0 + 296, cy0 + 26, 86, 26, 'RL DOOR', rd, '#6ad97d');
+    drawSpeakerNode(cv, t, cx0 + 296, cy0 + ch - 26, 86, 26, 'RR DOOR', rd, '#6ad97d');
+
+    // Rear roof / D-pillar surround (Stem 3 exhaust highs, Logic 7 L-R, 8 ms delay)
+    drawSpeakerNode(cv, t, cx0 + 382, cy0 + 48, 80, 30, 'ROOF L', b2, t.hot);
+    drawSpeakerNode(cv, t, cx0 + 382, cy0 + ch - 48, 80, 30, 'ROOF R', b2, t.hot);
+
+    cv.text('Note: mono overlay (24k) sums pre-matrix safely; 48k stereo uses Logic 7 L-R steering.',
+        mapX + 16, mapY + mapH - 12, 11, t.dim);
+
+    // Right column: 4 rotary-editable MGU22 stem level drawers
+    var rx = mapX + mapW + 20;
+    var rw = p.w - p.padX * 2 - mapW - 20;
+    var rh = 52;
+    var rg = 11;
+    var stems = [
+        { key: 'hump_pct',        label: 'Stem 1 · Body Subs (45-220 Hz)',       val: vm.humpPct,        max: 150, col: t.accent,  step: actions.stepHump },
+        { key: 'high_pct',        label: 'Stem 3 · Roof Exhaust (350-2200 Hz)',  val: vm.highPct,        max: 150, col: t.hot,     step: actions.stepHigh },
+        { key: 'rear_door_pct',   label: 'Stem 2 · Rear Doors (-5 dB dist)',     val: vm.rearDoorPct,    max: 100, col: '#6ad97d', step: actions.stepRearDoor },
+        { key: 'turbo_right_pct', label: 'Stem 4 · R-Tweeter Turbo / Intake',    val: vm.turboRightPct,  max: 150, col: t.warn,    step: actions.stepTurbo }
+    ];
+    for (var s = 0; s < stems.length; s++) {
+        var st = stems[s];
+        var sy = mapY + s * (rh + rg);
+        MGU22.drawDrawerCard(cv, t, rx, sy, rw, rh, { alpha: 0.65 });
+        drawLevelBar(cv, t, rx + 18, sy + 28, rw - 36, 12, st.label, Math.round((st.val / st.max) * 100), st.col);
+        cv.text(st.val + '%', rx + rw - 18, sy + 22, 13, t.text, { align: 'right', font: 'bold' });
+        if (cv && typeof cv.target === 'function') {
+            cv.target(rx, sy, rw, rh, (function (fn) { return function () { fn(1); }; })(st.step), 'stem_' + st.key, 8, {
+                focusStyle: 'mgu22_tile',
+                onStep: st.step
+            });
+        }
+    }
+
+    // Bottom 4 MGU22 Chrome tiles
+    cv.fillRect(innerX, 370, p.w - p.padX * 2, 1, rgba(MGU22.SEMANTIC.drawerE1, 0.42));
+    var tileScale = 1.5;
+    var tileW = Math.round(162 * tileScale);
+    var tileGap = 40;
+    var tileY = 386;
+    var startX = p.x + Math.round((p.w - (4 * tileW + 3 * tileGap)) / 2);
+
+    MGU22.drawClimateChromeTile(cv, t, startX + 0 * (tileW + tileGap), tileY,
+        'sync', 'LOGIC 7', vm.logic7 ? 'ON (REAR)' : 'STEREO', vm.logic7, t.accent,
+        { scale: tileScale, key: 'btn_logic7', onClick: actions.toggleLogic7 });
+    MGU22.drawClimateChromeTile(cv, t, startX + 1 * (tileW + tileGap), tileY,
+        'arrow_up', 'BLOOM ATK', vm.highAttackMs + ' ms', false, t.hot,
+        { scale: tileScale, key: 'btn_bloom', onClick: actions.cycleBloom });
+    MGU22.drawClimateChromeTile(cv, t, startX + 2 * (tileW + tileGap), tileY,
+        'arrow_down', 'SHIFT CUT', vm.highReleaseMs + ' ms', false, t.warn,
+        { scale: tileScale, key: 'btn_cut', onClick: actions.cycleCut });
+    MGU22.drawClimateChromeTile(cv, t, startX + 3 * (tileW + tileGap), tileY,
+        'auto', 'AUTO MODE', vm.autoDriveMode ? 'ON' : 'OFF', vm.autoDriveMode, t.ok,
+        { scale: tileScale, key: 'btn_automode', onClick: actions.toggleAutoMode });
+}
+
+function renderSignalsTab(cv, t, vm) {
+    var p = MGU22.LAYOUT.panel;
+    var innerX = p.x + p.padX;
+    var width = p.w - p.padX * 2;
+    var rows = vm.signalRows || [];
+
+    MGU22.drawSectionLabel(cv, t, innerX, 128, 'LIVE BMW SOME/IP SIGNALS & PREDICTIVE PRIORITY');
+    var y = 160;
+    for (var i = 0; i < rows.length; i++) {
+        var r = rows[i];
+        var valCol = r.status === 'live' ? t.textFocused : (r.status === 'warn' ? t.warn : t.off);
+        var txt = r.value + '   (' + r.rate + ')   [' + r.source + ']';
+        MGU22.drawDataRow(cv, t, innerX, y, width, r.label, txt, valCol, r.status === 'live', r.status === 'off', i);
+        y += 34;
+    }
+
+    MGU22.drawFooterNotice(cv, t, 'Cut priority: 1) AcceleratorPedal lift -> 2) FES Torque drop -> 3) Upshift -> 4) RPM/Segeln', 'info');
+}
+
+function renderDebugTab(cv, t, vm, actions) {
+    var p = MGU22.LAYOUT.panel;
+    var innerX = p.x + p.padX;
+    var width = p.w - p.padX * 2;
+    var eng = vm.engine;
+
+    MGU22.drawSectionLabel(cv, t, innerX, 128, 'ASD-20D v0.2.0 ENGINE & AUDIO MANAGER DIAGNOSTICS');
+    var items = [
+        ['Engine socket', vm.engineConnected ? 'connected' : ('offline ' + (vm.engineError || '')), vm.engineConnected],
+        ['Backend & RT', OUTPUT_SHORT[vm.outputMode] + ' | SCHED_RR: ' + (eng && eng.realtime ? 'yes' : 'no'), !!(eng && eng.realtime)],
+        ['DSP block cost', (eng ? eng.maxBlockUs : 0) + ' us / 5333 us budget | underruns: ' + (eng ? eng.underruns : 0), true],
+        ['CarPlay mix blocks', String(eng ? eng.mixedBlocks : 0), !!(eng && eng.mixedBlocks > 0)],
+        ['AM route state', vm.routeState + (vm.routeWhy ? ' (' + vm.routeWhy + ')' : ''), vm.routeState === 'joined'],
+        ['Active AM sources', vm.activeSources || 'unknown', false],
+        ['Mute gate', vm.muteReason || 'clear (ready)', !vm.muteReason]
+    ];
+    var y = 160;
+    for (var i = 0; i < items.length; i++) {
+        MGU22.drawDataRow(cv, t, innerX, y, width, items[i][0], items[i][1], null, items[i][2], false, i);
+        y += 30;
+    }
+
+    var tileScale = 1.5;
+    var tileW = Math.round(162 * tileScale);
+    var tileGap = 40;
+    var tileY = 382;
+    var startX = p.x + Math.round((p.w - (2 * tileW + tileGap)) / 2);
+
+    MGU22.drawClimateChromeTile(cv, t, startX, tileY,
+        'sync', 'REFRESH AM', '', false, t.accent,
+        { scale: tileScale, key: 'btn_refresh', onClick: actions.refreshRoute });
+    MGU22.drawClimateChromeTile(cv, t, startX + tileW + tileGap, tileY,
+        'warning', 'RESET AUDIO', '', false, t.warn,
+        { scale: tileScale, key: 'btn_reset', onClick: actions.resetDefaults });
+
+    MGU22.drawFooterNotice(cv, t, 'Optional: HSFZ/DoIP (169.254.x.x:6801) noted in docs/RESEARCH.md for future direct ECU polling', 'info');
+}
+
+function render(cv, kitTheme, vm, actions) {
+    var t = MGU22.resolveTheme(vm.themeKey, kitTheme);
+    var tab = TABS[vm.page] || TABS[0];
+    var showFooter = (vm.page === 2 || vm.page === 3);
+
+    MGU22.drawMgu22Shell(cv, t, 'ASD 20d · ' + tab.label, tab.icon, { showFooter: showFooter });
+    MGU22.drawSelectionRail(cv, t, TABS, vm.page, actions.setPage);
+
+    if (vm.page === 0) renderSoundTab(cv, t, vm, actions);
+    else if (vm.page === 1) renderStageTab(cv, t, vm, actions);
+    else if (vm.page === 2) renderSignalsTab(cv, t, vm);
+    else renderDebugTab(cv, t, vm, actions);
+}
+
+module.exports = {
+    TABS: TABS,
+    VOL_RECT: VOL_RECT,
+    VOLUME_STEPS: VOLUME_STEPS,
+    OUTPUT_SHORT: OUTPUT_SHORT,
+    MODE_LABELS: MODE_LABELS,
+    render: render
+};

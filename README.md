@@ -1,49 +1,47 @@
-# ASD-20D — Low-Latency Two-Band Active Sound for BMW G31/G30 LCI 520d (`HU_MGU` ID7)
+# ASD-20D v0.2.0
 
-Открытый, чистый (MIT, без GPL-кода и без проприетарного ПО BMW) проект для **BMW G31 / G30 LCI 520d (`B47D20` MHEV + ZF 8HP + `SA688` Harman Kardon + `HU_MGU` iDrive 7)**, совместимый со стандартом **MGU Store (`schema: 1`)**.
+**Clean-room MIT Active Sound Design for BMW G31/G30 LCI 520d (`B47D20` MHEV + ZF 8HP + `SA688` Harman Kardon + `HU_MGU` iDrive 7).**
 
-Проект решает проблему отсутствующего штатного `FSC 0x01B4` и `SWFK` в блоке `RAM [0x37]` на машинах с ПО `>= 20-03` без взлома ЭБУ и без патча FSC — за счёт нативного C-синтезатора прямо на `HU_MGU`.
+Designed for cars where `RAM [0x37]` has no factory ASD `SWFK` and `FSC 0x01B4 = not available`.
 
-## Ключевая идея: асимметричный двухполосный синтез
+## Key Features (v0.2.0)
 
-1. **Band 1 — «Горб» (`45–220 Гц`, подсидельники `SA688`):**
-   - Гармоники рядной шестёрки (`1.0x`, `1.5x`, `3.0x`) с намеренно подавленной `2.0x`, чтобы избежать фазовых биений с собственной вспышкой 4-цилиндрового `B47D20`.
-   - 2-го порядка HPF `38 Гц` (защита сабвуферов) + 4-го порядка динамический LPF (`160–240 Гц`).
-   - Плавная огибающая (`attack 140 ms`, `release 200 ms`), склеивающаяся с реальным откликом турбодизеля.
-2. **Band 2 — «Яркий верх / Накал» (`250–1250 Гц`, жёсткий потолок `<= 1500 Гц`):**
-   - Гармоники `3.0x`, `4.5x`, `6.0x` + мягкая нагрузка-зависимая сатурация `tanh` + полосовой шум потока воздуха/выхлопа (`400–950 Гц`), модулируемый циклом вспышек.
-   - **Медленное нелинейное «раскрытие» (`attack ~280–350 ms`)** выше порога нагрузки и оборотов — скрывает задержку аудиотракта на входе.
-   - **Резкая отсечка (`release ~45–55 ms`) по падению крутящего момента (`dTorque/dt < -350 Nm/s`)** — реагирует на ZF 8HP `torque intervention` на переключениях и при сбросе газа.
+- **4-Stem Spatial DSP Engine (`native/asd20d-engine/`, pure C, zero `libm`, `GLIBC <= 2.17`):**
+  - **Stem 1 (`body`, 45–220 Hz):** underseat woofers, strictly in-phase inline-6 body (`1.0x`, `1.5x`, `3.0x`; `2.0x` suppressed to avoid beating with 4-cyl `B47`).
+  - **Stem 2 (`rear_door`, 140–420 Hz):** quieter exhaust mid-lows (`-5 dB`, `5 ms` Haas delay) matched to perceived distance of G31 rear roof speakers.
+  - **Stem 3 (`roof_exhaust`, 350–2200 Hz stereo / `<= 1500 Hz` mono):** exhaust highs routed behind the listener via **Logic 7 difference steering** (`L - R` + quadrature all-pass + `8 ms` Haas delay). Slow nonlinear bloom (`270–310 ms`) + sharp cut (`45–52 ms`).
+  - **Stem 4 (`turbo_intake`, 900–6000 Hz):** right-side engine-bay VTG turbo whistle, intake rush, tip-in burst, and lift-off decompression flutter biased to the **Front Right tweeter** (+ quieter center bleed).
+- **Predictive Telemetry Priority (`apps/asd20d/signals_bus.js`):**
+  1. `AcceleratorPedal.AngleAcceleratorPedal` (`raw * 0.025 %`) with `PedalGuard` jump filter — tip-in intake burst & lift-off pre-cut **before** torque drops.
+  2. `FES.statusActualValueTorque2` (`raw * 0.5 - 1023.5 Nm`) — ZF 8HP torque-intervention cut before RPM falls (with sticky-zero fallback guard to `CDS2` acceleration).
+  3. `FES.statusSwitchDriveDynamicSport2.displayBoostPressure` — live VTG turbo spool (`bar` / `PSI`).
+  4. `VehicleInformation.statusGearboxDrive` / `DataPowerTrain2` — upshift cut & reverse mute.
+  5. `FES.statusFESVehicleDynamicSwitchHMI` — automatic scaling & MGU22 theme sync (`ECO`, `COMFORT`, `SPORT`, `SPORT+`).
+  6. `CDS.statusEngineStatus` (`MOTOR_AUS`) & `CDS.statusEngineSpeed2` (`raw * 0.25`) — instant MHEV `Segeln` silence.
+- **Three Audio Backends:**
+  - `0 = SmartX Overlay` (`24 kHz mono`, `Media_Overlay_Converter_Source_CF_24_MONO`, pre-matrix mono-safe, `21.3 ms` buffer).
+  - `1 = CarPlay Mix` (`48 kHz stereo`, Logic 7 matrix via `/run/mgu-equalizer-dsp/mix.sock`).
+  - `2 = SmartX Stereo` (`48 kHz stereo`, Logic 7 matrix via `CarLifeMedia_CF_48_STEREO`; connects **only** when `MediaSink_Front` is idle so it never hijacks music).
+  - Offline `--wav51` renders discrete 6-channel `5.1` (`FL, FR, FC, LFE, RL, RR`).
+- **MGU22 (iDrive 8) 60 fps UI (`apps/asd20d/ui_mgu22.js`):**
+  - Built directly on the OEM visual system from [`santtiaga/25-IHKA`](https://github.com/santtiaga/25-IHKA) (`mgu22_theme.js`, `mgu22_assets.js`, `scale_geometry.js`, `mgu-renderd`, `mgu-inputgate`), with automatic software `Canvas` PNG fallback.
+  - 4 tabs: **Sound** (25-segment parallelogram intensity scale + 4-stem meters), **Stage** (G31 Touring top-down SA688 acoustic map + stem controls), **Signals** (live rates & `PedalGuard` status), **Debug** (engine/RT/AudioManager diagnostics).
 
-## Двойной нативный C-бэкенд (ноль Node.js в аудиотракте)
-
-| Бэкенд | Путь | Буфер / Задержка | Особенности |
-|---|---|---|---|
-| **1. `smartx_overlay`** *(основной)* | `plug:smartx:Media_Overlay_Converter_Source_CF_24_MONO` | `512 frames @ 24 kHz` = **`21.3 ms`**, шаг `5.33 ms`, `SCHED_RR` | 47-tap linear-phase FIR 2× дециматор (`48 kHz -> 24 kHz`), постоянный сброс прав `root -> nobody` (`audio` + `mgu_alsa`) до открытия ALSA |
-| **2. `carplay_mix`** *(резервный)* | `/run/mgu-equalizer-dsp/mix.sock` | `48 kHz stereo S16_LE` | Совместим с `NamelsMissing/mgu-equalizer-dsp >= 0.4.2`, если BMW AudioManager глушит оверлей при активном CarPlay |
-
-## Структура репозитория
-
-- `native/asd20d-engine/` — нативный C-демон (`asd20d-engine`, zero `libm`, `GLIBC <= 2.17`, `/lib/ld-linux-x86-64.so.2`), DSP-ядро, FIR-дециматор, клиент CarPlay Mix, `systemd`-юнит и mock-ALSA тесты.
-- `apps/asd20d/` — iDrive 7 OAP-приложение (строгий ES2017 / Node 8), бинарный клиент `ASD1`/`ASD2`, безопасный GENIVI AudioManager роутер (`OAPGenericOverlay 1048 -> MediaSink_Front 1024`).
-- `kit/` — SDK-free сборщик и рантайм MGU Store (MIT, см. [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)).
-- `sim/b47_drive_sim.py` — симулятор езды `B47D20 MHEV + ZF 8HP` со спектральным и динамическим анализом WAV.
-- `tools/` — `set_elf_interpreter.py`, `prebuilt.js`, `build_all.sh`.
-- `docs/` — [`RESEARCH.md`](docs/RESEARCH.md), [`BMW_ASD_ALGORITHM.md`](docs/BMW_ASD_ALGORITHM.md), [`ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`INSTALL.md`](docs/INSTALL.md).
-
-## Сборка и тесты
+## Build & Verify
 
 ```sh
 sh tools/build_all.sh
+gcc -std=c11 -O2 -Wall -Wextra -Werror -Inative/asd20d-engine/src \
+    native/asd20d-engine/src/asd20d_dsp.c native/asd20d-engine/tests/test_dsp.c -lm -o /tmp/test_dsp \
+    && /tmp/test_dsp && rm -f /tmp/test_dsp
 sh native/asd20d-engine/tests/test_service.sh
 python3 sim/b47_drive_sim.py
 node --test tests/app.test.js
 ```
 
-## Безопасность
+## Documentation
 
-- Никакие кодировки, FA, VCM, FSC или прошивки `RAM [0x37]` не изменяются.
-- Громкость автомобиля (`AudioManager`) приложением никогда не меняется.
-- При старте машины звук всегда выключен (`OFF`).
-- Входящие звонки автоматически глушат вывод.
-- Обязательно сбрасывайте и тестируйте сначала на парковке (см. [`docs/INSTALL.md`](docs/INSTALL.md)).
+- [Architecture & 4-Stem Spatial Pipeline](docs/ARCHITECTURE.md)
+- [Acoustic & Predictive Signal Research](docs/RESEARCH.md)
+- [Original BMW ASD Algorithm vs Clean-Room Design](docs/BMW_ASD_ALGORITHM.md)
+- [Installation (MGU Store / Manual)](docs/INSTALL.md)

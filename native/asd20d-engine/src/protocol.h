@@ -41,6 +41,10 @@ enum AsdPreset {
     ASD_PRESET_COUNT     = 4
 };
 
+#define ASD_FRESH_RPM    1u
+#define ASD_FRESH_TORQUE 2u
+#define ASD_FRESH_BOTH   3u
+
 #pragma pack(push, 1)
 typedef struct AsdAsk {
     uint32_t magic;            /* ASD20D_ASK_MAGIC */
@@ -48,9 +52,9 @@ typedef struct AsdAsk {
     float    torque_nm;        /* -200..1200 */
     float    max_torque_nm;    /* 100..1200 (default 400 for B47D20) */
     float    speed_kmh;        /* 0..350 */
-    float    dt_s;             /* 0.001..2.0 seconds since previous fresh sample */
+    float    dt_s;             /* 0.001..2.0 seconds since previous fresh RPM sample */
     uint8_t  on;               /* 0 or 1 */
-    uint8_t  fresh;            /* 1 if new vehicle sample, 0 for heartbeat/settings */
+    uint8_t  fresh;            /* bitmask: 0=heartbeat, 1=RPM, 2=torque, 3=both */
     uint8_t  preset;           /* 0..ASD_PRESET_COUNT-1 */
     uint8_t  output_mode;      /* 0=smartx_overlay, 1=carplay_mix */
     uint8_t  volume;           /* 0..100 */
@@ -58,7 +62,8 @@ typedef struct AsdAsk {
     uint8_t  high_pct;         /* Band 2 gain, 0..150 */
     uint8_t  high_attack_10ms; /* 10..60 -> 100..600 ms */
     uint8_t  high_release_10ms;/* 2..25  -> 20..250 ms */
-    uint8_t  pad[15];
+    float    dt_torque_s;      /* seconds since previous fresh torque sample (0=use dt_s) */
+    uint8_t  pad[11];
 } AsdAsk;
 
 typedef struct AsdSay {

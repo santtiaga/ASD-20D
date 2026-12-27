@@ -320,10 +320,41 @@ static void test_cpu_bench(void) {
     CHECK(avg_us < 300.0, "CPU budget avg=%.1f us/block (< 300 us, budget 5333 us)", avg_us);
 }
 
+static void test_independent_rpm_torque_feeds(void) {
+    AsdDsp dsp;
+    asd_dsp_init(&dsp);
+    AsdParams p = dsp.params;
+    p.volume = 0.65f;
+    p.on = 1;
+    asd_dsp_set_params(&dsp, &p);
+
+    /* Establish steady state at 3200 RPM, 390 Nm */
+    asd_dsp_feed_ex(&dsp, 3200.0f, 390.0f, 95.0f, 0.050f, 0.050f, ASD_FRESH_BOTH);
+    asd_dsp_advance_stale(&dsp, 0.020f);
+    asd_dsp_feed_ex(&dsp, 3250.0f, 390.0f, 96.0f, 0.020f, 0.050f, ASD_FRESH_RPM);
+    float rpm_rate_before = dsp.tel.rpm_rate;
+
+    /* Torque-only shift drop: 390 -> 20 Nm in 40 ms (-9250 Nm/s clamped to -4000) */
+    asd_dsp_feed_ex(&dsp, 9999.0f, 20.0f, 97.0f, 0.020f, 0.040f, ASD_FRESH_TORQUE);
+    float tq_rate_after_drop = dsp.tel.torque_rate;
+    CHECK(dsp.tel.cut_active == 1, "torque-only drop triggers cut_active");
+    CHECK(dsp.tel.rpm == 3250.0f && fabsf(dsp.tel.rpm_rate - rpm_rate_before) < 1e-3f,
+          "torque-only packet leaves rpm=%.1f and rpm_rate=%.1f untouched", dsp.tel.rpm, dsp.tel.rpm_rate);
+
+    /* Interleaved RPM-only ticks must NOT dilute torque_rate */
+    asd_dsp_feed_ex(&dsp, 3300.0f, 20.0f, 97.0f, 0.020f, 0.040f, ASD_FRESH_RPM);
+    asd_dsp_feed_ex(&dsp, 3350.0f, 20.0f, 97.0f, 0.020f, 0.040f, ASD_FRESH_RPM);
+    CHECK(fabsf(dsp.tel.torque_rate - tq_rate_after_drop) < 1e-3f,
+          "RPM-only ticks preserve torque_rate=%.1f (before=%.1f)", dsp.tel.torque_rate, tq_rate_after_drop);
+    CHECK(dsp.tel.rpm == 3350.0f && dsp.tel.rpm_rate > 1000.0f,
+          "RPM-only ticks track rising rpm_rate=%.1f", dsp.tel.rpm_rate);
+}
+
 int main(void) {
     test_math();
     test_harmonics_b57_deep();
     test_band2_bloom_and_shift_cut();
+    test_independent_rpm_torque_feeds();
     test_mhev_coast_and_stale();
     test_limiter_and_fuzz();
     test_cpu_bench();

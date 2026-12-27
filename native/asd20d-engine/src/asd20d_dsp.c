@@ -255,6 +255,8 @@ void asd_dsp_init(AsdDsp *st) {
     st->params.max_torque_nm = 400.0f;
     st->params.on = 0;
     st->tel.stale_s = 10.0f;
+    st->tel.stale_rpm_s = 10.0f;
+    st->tel.stale_torque_s = 10.0f;
     st->rng = 0xB47D2055u;
 
     const AsdPresetSpec *sp = asd_preset_get(0);
@@ -286,50 +288,59 @@ void asd_dsp_set_params(AsdDsp *st, const AsdParams *p) {
     }
 }
 
+void asd_dsp_feed_ex(AsdDsp *st, float rpm, float torque_nm, float speed_kmh,
+                     float dt_rpm_s, float dt_torque_s, uint8_t fresh_mask) {
+    if (!fresh_mask) return;
+    if (!asd_isfinite(speed_kmh)) speed_kmh = st->tel.speed_kmh;
+    st->tel.speed_kmh = asd_clamp(speed_kmh, 0.0f, 350.0f);
+
+    if ((fresh_mask & ASD_FRESH_RPM) && asd_isfinite(rpm) && asd_isfinite(dt_rpm_s)) {
+        float r = asd_clamp(rpm, 0.0f, 9000.0f);
+        float dt_r = asd_clamp(dt_rpm_s, 0.005f, 0.50f);
+        float inst_rpm_rate = asd_clamp((r - st->tel.rpm) / dt_r, -5000.0f, 5000.0f);
+        if (st->tel.stale_rpm_s > 0.8f) {
+            st->tel.rpm_rate = 0.0f;
+            st->smooth_rpm = r;
+        } else {
+            st->tel.rpm_rate = st->tel.rpm_rate * 0.45f + inst_rpm_rate * 0.55f;
+        }
+        st->tel.rpm = r;
+        st->tel.stale_rpm_s = 0.0f;
+        st->tel.stale_s = 0.0f;
+        st->tel.extrap_s = 0.0f;
+    }
+
+    if ((fresh_mask & ASD_FRESH_TORQUE) && asd_isfinite(torque_nm) && asd_isfinite(dt_torque_s)) {
+        float tq = asd_clamp(torque_nm, -200.0f, 1200.0f);
+        float dt_t = asd_clamp(dt_torque_s, 0.005f, 0.50f);
+        float inst_tq_rate = asd_clamp((tq - st->tel.torque_nm) / dt_t, -4000.0f, 4000.0f);
+        if (st->tel.stale_torque_s > 0.8f) {
+            st->tel.torque_rate = 0.0f;
+        } else {
+            st->tel.torque_rate = st->tel.torque_rate * 0.25f + inst_tq_rate * 0.75f;
+        }
+        st->tel.torque_nm = tq;
+        st->tel.load = asd_clamp(tq / st->params.max_torque_nm, 0.0f, 1.0f);
+        st->tel.stale_torque_s = 0.0f;
+        st->tel.stale_s = 0.0f;
+
+        /* ZF 8HP torque-intervention / lift-off detector: hold cut for 80 ms so Band 2 drops cleanly */
+        if (st->tel.torque_rate < -350.0f || inst_tq_rate < -450.0f) {
+            st->cut_hold_s = 0.080f;
+            st->tel.cut_active = 1;
+        }
+    }
+}
+
 void asd_dsp_feed(AsdDsp *st, float rpm, float torque_nm, float speed_kmh, float dt_s) {
-    if (!asd_isfinite(rpm) || !asd_isfinite(torque_nm) || !asd_isfinite(speed_kmh) || !asd_isfinite(dt_s)) {
-        return;
-    }
-    rpm = asd_clamp(rpm, 0.0f, 9000.0f);
-    torque_nm = asd_clamp(torque_nm, -200.0f, 1200.0f);
-    speed_kmh = asd_clamp(speed_kmh, 0.0f, 350.0f);
-    dt_s = asd_clamp(dt_s, 0.005f, 0.50f);
-
-    float prev_rpm = st->tel.rpm;
-    float prev_tq = st->tel.torque_nm;
-    float inst_rpm_rate = (rpm - prev_rpm) / dt_s;
-    float inst_tq_rate = (torque_nm - prev_tq) / dt_s;
-
-    /* Clamp extreme rate spikes from dropped CAN/SOME-IP samples */
-    inst_rpm_rate = asd_clamp(inst_rpm_rate, -5000.0f, 5000.0f);
-    inst_tq_rate = asd_clamp(inst_tq_rate, -4000.0f, 4000.0f);
-
-    if (st->tel.stale_s > 0.8f) {
-        st->tel.rpm_rate = 0.0f;
-        st->tel.torque_rate = 0.0f;
-        st->smooth_rpm = rpm;
-    } else {
-        st->tel.rpm_rate = st->tel.rpm_rate * 0.45f + inst_rpm_rate * 0.55f;
-        st->tel.torque_rate = st->tel.torque_rate * 0.25f + inst_tq_rate * 0.75f;
-    }
-
-    st->tel.rpm = rpm;
-    st->tel.torque_nm = torque_nm;
-    st->tel.speed_kmh = speed_kmh;
-    st->tel.load = asd_clamp(torque_nm / st->params.max_torque_nm, 0.0f, 1.0f);
-    st->tel.stale_s = 0.0f;
-    st->tel.extrap_s = 0.0f;
-
-    /* ZF 8HP torque-intervention / lift-off detector: hold cut for 80 ms so Band 2 drops cleanly */
-    if (st->tel.torque_rate < -350.0f || inst_tq_rate < -450.0f) {
-        st->cut_hold_s = 0.080f;
-        st->tel.cut_active = 1;
-    }
+    asd_dsp_feed_ex(st, rpm, torque_nm, speed_kmh, dt_s, dt_s, ASD_FRESH_BOTH);
 }
 
 void asd_dsp_advance_stale(AsdDsp *st, float dt_s) {
     if (!asd_isfinite(dt_s) || dt_s <= 0.0f) return;
     st->tel.stale_s = asd_clamp(st->tel.stale_s + dt_s, 0.0f, 60.0f);
+    st->tel.stale_rpm_s = asd_clamp(st->tel.stale_rpm_s + dt_s, 0.0f, 60.0f);
+    st->tel.stale_torque_s = asd_clamp(st->tel.stale_torque_s + dt_s, 0.0f, 60.0f);
     st->tel.extrap_s = asd_clamp(st->tel.extrap_s + dt_s, 0.0f, 1.0f);
     if (st->cut_hold_s > 0.0f) {
         st->cut_hold_s -= dt_s;

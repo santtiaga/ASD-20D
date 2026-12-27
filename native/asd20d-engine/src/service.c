@@ -153,8 +153,13 @@ static void apply_ask_to_dsp(AsdDsp *dsp, const AsdAsk *a, uint32_t flags) {
     p.on = a->on ? 1 : 0;
     asd_dsp_set_params(dsp, &p);
 
-    if (flags & 2u) {
-        asd_dsp_feed(dsp, a->rpm, a->torque_nm, a->speed_kmh, a->dt_s > 0.001f ? a->dt_s : 0.0625f);
+    uint8_t fmask = 0u;
+    if (flags & 2u) fmask |= ASD_FRESH_RPM;
+    if (flags & 4u) fmask |= ASD_FRESH_TORQUE;
+    if (fmask) {
+        float dt_rpm = a->dt_s > 0.001f ? a->dt_s : 0.0625f;
+        float dt_tq = a->dt_torque_s > 0.001f ? a->dt_torque_s : dt_rpm;
+        asd_dsp_feed_ex(dsp, a->rpm, a->torque_nm, a->speed_kmh, dt_rpm, dt_tq, fmask);
     }
 }
 
@@ -351,6 +356,8 @@ static int ask_is_sane(const AsdAsk *a) {
            asd_isfinite(a->max_torque_nm) && a->max_torque_nm >= 50.0f && a->max_torque_nm <= 1500.0f &&
            asd_isfinite(a->speed_kmh) && a->speed_kmh >= 0.0f && a->speed_kmh <= 400.0f &&
            asd_isfinite(a->dt_s) && a->dt_s >= 0.0f && a->dt_s <= 5.0f &&
+           asd_isfinite(a->dt_torque_s) && a->dt_torque_s >= 0.0f && a->dt_torque_s <= 5.0f &&
+           a->fresh <= ASD_FRESH_BOTH &&
            a->preset < ASD_PRESET_COUNT &&
            a->output_mode <= ASD_OUT_CARPLAY_MIX &&
            a->volume <= 100u && a->hump_pct <= 150u && a->high_pct <= 150u &&
@@ -666,20 +673,37 @@ int main(int argc, char **argv) {
                 cp_ask_shadow.on = 0;
                 break;
             }
+            uint32_t new_flags = 1u;
+            if (rx.fresh & ASD_FRESH_RPM) new_flags |= 2u;
+            if (rx.fresh & ASD_FRESH_TORQUE) new_flags |= 4u;
+
             pthread_mutex_lock(&g_mu);
-            if (!rx.fresh) {
+            if (!(rx.fresh & ASD_FRESH_RPM)) {
                 rx.rpm = g_ask.rpm;
-                rx.torque_nm = g_ask.torque_nm;
-                rx.speed_kmh = g_ask.speed_kmh;
                 rx.dt_s = g_ask.dt_s;
             }
+            if (!(rx.fresh & ASD_FRESH_TORQUE)) {
+                rx.torque_nm = g_ask.torque_nm;
+                rx.dt_torque_s = g_ask.dt_torque_s;
+            }
+            if (!rx.fresh) {
+                rx.speed_kmh = g_ask.speed_kmh;
+            }
             g_ask = rx;
-            g_ask_flags |= rx.fresh ? 3u : 1u;
+            g_ask_flags |= new_flags;
             g_active_mode = rx.output_mode;
             pthread_mutex_unlock(&g_mu);
 
+            if (!(rx.fresh & ASD_FRESH_RPM)) {
+                rx.rpm = cp_ask_shadow.rpm;
+                rx.dt_s = cp_ask_shadow.dt_s;
+            }
+            if (!(rx.fresh & ASD_FRESH_TORQUE)) {
+                rx.torque_nm = cp_ask_shadow.torque_nm;
+                rx.dt_torque_s = cp_ask_shadow.dt_torque_s;
+            }
             cp_ask_shadow = rx;
-            cp_flags_pending |= rx.fresh ? 3u : 1u;
+            cp_flags_pending |= new_flags;
         }
 
         double now = now_mono_s();

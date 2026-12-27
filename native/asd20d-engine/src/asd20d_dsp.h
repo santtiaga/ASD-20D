@@ -62,6 +62,8 @@ typedef struct AsdTelemetry {
     float speed_kmh;
     float load;             /* 0..1 */
     float stale_s;
+    float stale_rpm_s;
+    float stale_torque_s;
     float extrap_s;
     int   cut_active;
 } AsdTelemetry;
@@ -110,6 +112,8 @@ const AsdPresetSpec *asd_preset_get(uint8_t idx);
 void asd_dsp_init(AsdDsp *st);
 void asd_dsp_set_params(AsdDsp *st, const AsdParams *p);
 void asd_dsp_feed(AsdDsp *st, float rpm, float torque_nm, float speed_kmh, float dt_s);
+void asd_dsp_feed_ex(AsdDsp *st, float rpm, float torque_nm, float speed_kmh,
+                     float dt_rpm_s, float dt_torque_s, uint8_t fresh_mask);
 void asd_dsp_advance_stale(AsdDsp *st, float dt_s);
 
 /* Render `frames` samples (48 kHz mono float in [-1, 1], soft-limited). */

@@ -4,7 +4,7 @@
 // Feeds real-time SOME/IP telemetry to native C asd20d-engine and manages
 // safe SmartX overlay routing (with CarPlay Mix fallback).
 // Strict Node 8 / ES2017 compatible.
-const { EngineClient } = require('./client');
+const { EngineClient, FRESH_RPM, FRESH_TORQUE, FRESH_BOTH } = require('./client');
 const { OverlayRoute } = require('./route');
 
 const PRESET_NAMES = ['B57 Deep', 'B57 Sport', 'B58 Silk', 'V8 Low'];
@@ -65,8 +65,10 @@ function createController(ctx, deps) {
     var lastTorque = 0;
     var lastSpeed = 0;
     var lastAccel = 0;
-    var torqueSeen = false;
-    var lastSampleAt = 0;
+    var firstTorqueVal = null;
+    var torqueLive = false;
+    var lastRpmAt = 0;
+    var lastTorqueAt = 0;
     var lastEngine = null;
     var tickTimer = null;
 
@@ -87,16 +89,18 @@ function createController(ctx, deps) {
         return idx;
     }
 
-    function buildAsk(fresh, dtS) {
+    function buildAsk(freshMask, dtRpmS, dtTorqueS) {
         var demo = nowMs() < demoUntil;
         var rpm = lastRpm;
-        var tq = torqueSeen ? lastTorque : Math.max(0, lastAccel * 85);
+        var tq = torqueLive ? lastTorque : Math.max(0, lastAccel * 85);
         var spd = lastSpeed;
+        var fm = typeof freshMask === 'number' ? (freshMask & FRESH_BOTH) : (freshMask ? FRESH_BOTH : 0);
         if (demo) {
             var ds = computeDemoTelemetry((nowMs() - demoStartedAt) / 1000);
             rpm = ds.rpm;
             tq = ds.torque;
             spd = ds.speed;
+            fm = FRESH_BOTH;
         }
         var muteReason = demo ? '' : isMutedByCar();
         var wantOn = (soundOn || demo) && !muteReason;
@@ -106,9 +110,10 @@ function createController(ctx, deps) {
             torqueNm: tq,
             maxTorqueNm: Number(settings.get('max_torque')) || 400,
             speedKmh: spd,
-            dtS: dtS || 0.05,
+            dtS: dtRpmS || 0.05,
+            dtTorqueS: dtTorqueS || 0,
             on: wantOn,
-            fresh: fresh || demo,
+            fresh: fm,
             preset: currentPreset(),
             outputMode: activeOutputMode(),
             volume: Number(settings.get('volume')) || 55,
@@ -131,11 +136,20 @@ function createController(ctx, deps) {
         }
     }
 
-    function pushTelemetry(fresh) {
+    function pushTelemetry(freshMask) {
         var t = nowMs();
-        var dtS = lastSampleAt > 0 ? (t - lastSampleAt) / 1000 : 0.05;
-        if (fresh) lastSampleAt = t;
-        var ask = buildAsk(fresh, Math.max(0.005, Math.min(0.5, dtS)));
+        var fm = typeof freshMask === 'number' ? (freshMask & FRESH_BOTH) : (freshMask ? FRESH_BOTH : 0);
+        var dtRpmS = 0.05;
+        var dtTorqueS = 0;
+        if (fm & FRESH_RPM) {
+            dtRpmS = lastRpmAt > 0 ? Math.max(0.005, Math.min(0.5, (t - lastRpmAt) / 1000)) : 0.05;
+            lastRpmAt = t;
+        }
+        if (fm & FRESH_TORQUE) {
+            dtTorqueS = lastTorqueAt > 0 ? Math.max(0.005, Math.min(0.5, (t - lastTorqueAt) / 1000)) : 0.05;
+            lastTorqueAt = t;
+        }
+        var ask = buildAsk(fm, dtRpmS, dtTorqueS);
         syncRoute(ask.on);
         engine.send(ask);
     }
@@ -169,7 +183,7 @@ function createController(ctx, deps) {
             'Output mode: ' + (activeOutputMode() === 1 ? 'CarPlay Mix (48k stereo)' : 'SmartX Overlay (24k mono)'),
             'Overlay route: ' + route.state + (route.why ? ' (' + route.why + ')' : ''),
             'Active AM sources: ' + (route.lastActiveOther || 'unknown'),
-            'Telemetry: rpm=' + Math.round(lastRpm) + ' tq=' + Math.round(lastTorque) + 'Nm (' + (torqueSeen ? 'FES' : 'accel fallback') + ') spd=' + Math.round(lastSpeed),
+            'Telemetry: rpm=' + Math.round(lastRpm) + ' tq=' + Math.round(lastTorque) + 'Nm (' + (torqueLive ? 'FES live' : 'accel fallback') + ') spd=' + Math.round(lastSpeed),
             'Band meters: B1=' + (lastEngine ? lastEngine.band1Pct : 0) + '% B2=' + (lastEngine ? lastEngine.band2Pct : 0) + '%',
             'Call mute: ' + (callActive ? 'yes' : 'no')
         ];
@@ -184,17 +198,22 @@ function createController(ctx, deps) {
                 var r = v && (v.actualValueRPMEngineCrankshaft !== undefined ? v.actualValueRPMEngineCrankshaft : v.rpm);
                 if (typeof r === 'number' && isFinite(r)) {
                     lastRpm = r;
-                    pushTelemetry(true);
+                    pushTelemetry(FRESH_RPM);
                 }
             }
         }, log));
         tasks.push(signals.watch('de.bmw.infotainment.drivingexcitement.FES', '1', {
             statusActualValueTorque2: function (v) {
-                var t = v && (v.actualValueTorque !== undefined ? v.actualValueTorque : v.torque);
+                var t = typeof v === 'number'
+                    ? v
+                    : (v && (v.actualValueTorque !== undefined ? v.actualValueTorque : v.torque));
                 if (typeof t === 'number' && isFinite(t)) {
+                    if (firstTorqueVal === null) firstTorqueVal = t;
+                    if (Math.abs(t) > 5 || Math.abs(t - firstTorqueVal) > 2) {
+                        torqueLive = true;
+                    }
                     lastTorque = t;
-                    torqueSeen = true;
-                    pushTelemetry(true);
+                    if (torqueLive) pushTelemetry(FRESH_TORQUE);
                 }
             }
         }, log));
@@ -209,7 +228,7 @@ function createController(ctx, deps) {
                 var a = v && v.accelerationLongitudinal;
                 if (typeof a === 'number' && isFinite(a)) {
                     lastAccel = a;
-                    if (!torqueSeen) pushTelemetry(true);
+                    if (!torqueLive) pushTelemetry(FRESH_TORQUE);
                 }
             }
         }, log));
@@ -217,7 +236,7 @@ function createController(ctx, deps) {
             aggregatedCallState: function (v) {
                 var txt = v && typeof v === 'object' ? JSON.stringify(v) : String(v || '');
                 callActive = CALL_ACTIVE_RE.test(txt);
-                pushTelemetry(false);
+                pushTelemetry(0);
                 renderStatus();
             }
         }, log));
@@ -232,19 +251,19 @@ function createController(ctx, deps) {
             soundOn = !soundOn;
             if (!soundOn) demoUntil = 0;
             if (soundOn && route.state === 'refused') route.state = 'idle';
-            pushTelemetry(false);
+            pushTelemetry(0);
             renderStatus();
         });
         ui.onClick('BTN_PRESET', function () {
             settings.set('preset', (currentPreset() + 1) % PRESET_NAMES.length);
-            pushTelemetry(false);
+            pushTelemetry(0);
             renderStatus();
         });
         ui.onClick('BTN_DEMO', function () {
             demoStartedAt = nowMs();
             demoUntil = demoStartedAt + 8000;
             if (route.state === 'refused') route.state = 'idle';
-            pushTelemetry(true);
+            pushTelemetry(FRESH_BOTH);
             renderStatus();
         });
         ui.onClick('BTN_DIAG', function () {
@@ -263,12 +282,12 @@ function createController(ctx, deps) {
                 route.why = '';
                 if (activeOutputMode() === 1 && route.ownedId) route.disconnect();
             }
-            pushTelemetry(false);
+            pushTelemetry(0);
             renderStatus();
         });
 
         tickTimer = setInterval(function () {
-            pushTelemetry(nowMs() < demoUntil);
+            pushTelemetry(nowMs() < demoUntil ? FRESH_BOTH : 0);
             renderStatus();
         }, 120);
 
@@ -283,7 +302,7 @@ function createController(ctx, deps) {
         }
         soundOn = false;
         demoUntil = 0;
-        engine.send(buildAsk(false, 0.05));
+        engine.send(buildAsk(0, 0.05, 0));
         engine.close();
         return route.disconnect();
     }
@@ -301,7 +320,7 @@ function createController(ctx, deps) {
                 callActive: callActive,
                 lastRpm: lastRpm,
                 lastTorque: lastTorque,
-                torqueSeen: torqueSeen
+                torqueSeen: torqueLive
             };
         }
     };

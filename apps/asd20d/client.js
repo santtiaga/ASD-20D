@@ -18,6 +18,10 @@ const STATE_NAMES = [
     'carplay_wait'
 ];
 
+const FRESH_RPM = 1;
+const FRESH_TORQUE = 2;
+const FRESH_BOTH = 3;
+
 function clampNum(v, lo, hi, fallback) {
     var n = Number(v);
     if (!isFinite(n)) return fallback;
@@ -28,6 +32,7 @@ function clampNum(v, lo, hi, fallback) {
 
 function packAsk(a) {
     var buf = Buffer.alloc(ASK_SIZE);
+    var fresh = typeof a.fresh === 'number' ? (a.fresh & 3) : (a.fresh ? FRESH_BOTH : 0);
     buf.writeUInt32LE(ASK_MAGIC, 0);
     buf.writeFloatLE(clampNum(a.rpm, 0, 9000, 0), 4);
     buf.writeFloatLE(clampNum(a.torqueNm, -200, 1200, 0), 8);
@@ -35,7 +40,7 @@ function packAsk(a) {
     buf.writeFloatLE(clampNum(a.speedKmh, 0, 350, 0), 16);
     buf.writeFloatLE(clampNum(a.dtS, 0.001, 2.0, 0.0625), 20);
     buf.writeUInt8(a.on ? 1 : 0, 24);
-    buf.writeUInt8(a.fresh ? 1 : 0, 25);
+    buf.writeUInt8(fresh, 25);
     buf.writeUInt8(Math.round(clampNum(a.preset, 0, 3, 0)), 26);
     buf.writeUInt8(a.outputMode === 1 ? 1 : 0, 27);
     buf.writeUInt8(Math.round(clampNum(a.volume, 0, 100, 55)), 28);
@@ -43,6 +48,7 @@ function packAsk(a) {
     buf.writeUInt8(Math.round(clampNum(a.highPct, 0, 150, 100)), 30);
     buf.writeUInt8(Math.round(clampNum(a.highAttackMs, 100, 600, 300) / 10), 31);
     buf.writeUInt8(Math.round(clampNum(a.highReleaseMs, 20, 250, 50) / 10), 32);
+    buf.writeFloatLE(clampNum(a.dtTorqueS, 0, 2.0, 0), 33);
     return buf;
 }
 
@@ -163,5 +169,8 @@ module.exports = {
     SAY_MAGIC: SAY_MAGIC,
     ASK_SIZE: ASK_SIZE,
     SAY_SIZE: SAY_SIZE,
-    STATE_NAMES: STATE_NAMES
+    STATE_NAMES: STATE_NAMES,
+    FRESH_RPM: FRESH_RPM,
+    FRESH_TORQUE: FRESH_TORQUE,
+    FRESH_BOTH: FRESH_BOTH
 };

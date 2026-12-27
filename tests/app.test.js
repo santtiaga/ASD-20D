@@ -44,21 +44,22 @@ test('client.js packAsk and parseSay binary framing', () => {
         speedKmh: 92,
         dtS: 0.05,
         on: true,
-        fresh: true,
+        fresh: client.FRESH_TORQUE,
         preset: 2,
         outputMode: 1,
         volume: 75,
         humpPct: 120,
         highPct: 90,
         highAttackMs: 320,
-        highReleaseMs: 50
+        highReleaseMs: 50,
+        dtTorqueS: 0.032
     });
     assert.equal(buf.length, client.ASK_SIZE);
     assert.equal(buf.readUInt32LE(0), client.ASK_MAGIC);
     assert.equal(Math.round(buf.readFloatLE(4)), 3150);
     assert.equal(Math.round(buf.readFloatLE(8)), 380);
     assert.equal(buf.readUInt8(24), 1);
-    assert.equal(buf.readUInt8(25), 1);
+    assert.equal(buf.readUInt8(25), client.FRESH_TORQUE);
     assert.equal(buf.readUInt8(26), 2);
     assert.equal(buf.readUInt8(27), 1);
     assert.equal(buf.readUInt8(28), 75);
@@ -66,6 +67,7 @@ test('client.js packAsk and parseSay binary framing', () => {
     assert.equal(buf.readUInt8(30), 90);
     assert.equal(buf.readUInt8(31), 32);
     assert.equal(buf.readUInt8(32), 5);
+    assert.ok(Math.abs(buf.readFloatLE(33) - 0.032) < 1e-5);
 
     const sayBuf = Buffer.alloc(client.SAY_SIZE);
     sayBuf.writeUInt32LE(client.SAY_MAGIC, 0);
@@ -198,15 +200,20 @@ test('main.js controller toggle, preset cycle, demo mode, call mute, and torque 
     );
     await ctrl.start();
 
-    // Acceleration fallback when FES torque hasn't arrived yet
+    // Sticky-zero FES reading must NOT disable CDS2 acceleration fallback
+    signals.watchers['de.bmw.infotainment.drivingexcitement.FES'].statusActualValueTorque2({ actualValueTorque: 0 });
+    assert.equal(ctrl.getState().torqueSeen, false);
     signals.watchers['de.bmw.infotainment.vehicle.CDS2'].statusLongitudinalAccelerationMassCenter({ accelerationLongitudinal: 2.0 });
     assert.equal(ctrl.getState().torqueSeen, false);
     assert.ok(sent[sent.length - 1].torqueNm >= 160, 'expected accel fallback torque');
+    assert.equal(sent[sent.length - 1].fresh, client.FRESH_TORQUE);
 
-    // FES torque overrides fallback
+    // Real non-zero FES torque activates FES live mode and sends independent FRESH_TORQUE + dtTorqueS
     signals.watchers['de.bmw.infotainment.drivingexcitement.FES'].statusActualValueTorque2({ actualValueTorque: 340 });
     assert.equal(ctrl.getState().torqueSeen, true);
     assert.equal(sent[sent.length - 1].torqueNm, 340);
+    assert.equal(sent[sent.length - 1].fresh, client.FRESH_TORQUE);
+    assert.ok(sent[sent.length - 1].dtTorqueS >= 0.005, 'expected independent dtTorqueS');
 
     // Toggle ON connects overlay
     clicks.BTN_TOGGLE();
@@ -228,7 +235,7 @@ test('main.js controller toggle, preset cycle, demo mode, call mute, and torque 
     // Demo preview runs even while toggled off/muted
     clicks.BTN_DEMO();
     assert.equal(sent[sent.length - 1].on, true);
-    assert.equal(sent[sent.length - 1].fresh, true);
+    assert.equal(sent[sent.length - 1].fresh, client.FRESH_BOTH);
 
     await ctrl.stop();
 });

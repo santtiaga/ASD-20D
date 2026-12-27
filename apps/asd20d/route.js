@@ -188,8 +188,8 @@ OverlayRoute.prototype.inspectAll = function () {
     var self = this;
     var errors = [];
     return this._ensureProxy().then(function (p) {
-        function safeCall(method) {
-            return self.signals.call(p, method, {}, CALL_TIMEOUT_MS).then(function (res) {
+        function safeCall(method, args) {
+            return self.signals.call(p, method, args || {}, CALL_TIMEOUT_MS).then(function (res) {
                 return res;
             }, function (err) {
                 errors.push(method + ': ' + (err && err.message ? err.message : String(err)));
@@ -199,12 +199,14 @@ OverlayRoute.prototype.inspectAll = function () {
         return Promise.all([
             safeCall('getListMainSinks'),
             safeCall('getListMainSources'),
-            safeCall('getListMainConnections')
+            safeCall('getListMainConnections'),
+            safeCall('getListMainSinkSoundProperties', { sinkID: MAIN_SINK_ID })
         ]);
     }).then(function (res) {
         var rawSinks = res[0] ? extractList(res[0]) : [];
         var rawSources = res[1] ? extractList(res[1]) : [];
         var rawConns = res[2] ? extractList(res[2]) : [];
+        var mainSinkSoundProps = res[3] ? extractList(res[3]) : [];
 
         var sinkMap = {};
         var sinks = [];
@@ -257,6 +259,7 @@ OverlayRoute.prototype.inspectAll = function () {
             sinks: sinks,
             sources: sources,
             connections: connections,
+            mainSinkSoundProps: mainSinkSoundProps,
             errors: errors
         };
     }, function (err) {
@@ -265,6 +268,7 @@ OverlayRoute.prototype.inspectAll = function () {
             sinks: [],
             sources: [],
             connections: [],
+            mainSinkSoundProps: [],
             errors: [err && err.message ? err.message : String(err)]
         };
     });

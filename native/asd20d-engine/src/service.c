@@ -278,6 +278,9 @@ static void log_pcm_err(const char *stage, const char *dev, unsigned ch, unsigne
     log_msg("ALSA", buf);
 }
 
+static uint8_t  g_last_open_fail_mode = 255u;
+static uint32_t g_open_fail_streak = 0u;
+
 static void *opener_thread(void *arg) {
     uint8_t target_mode = (uint8_t)(uintptr_t)arg;
     PcmCandidate cands[12];
@@ -291,16 +294,20 @@ static void *opener_thread(void *arg) {
         cands[nc++] = (PcmCandidate){ DEFAULT_51_PCM, DEFAULT_STEREO_LOCK, 6u, ASD20D_INTERNAL_RATE };
         cands[nc++] = (PcmCandidate){ DEFAULT_51_PCM, DEFAULT_STEREO_LOCK, 2u, ASD20D_INTERNAL_RATE };
     } else if (target_mode == ASD_OUT_AVB_GW5_51) {
-        const char *lk = "/run/smartx/smartx_MGU_GW_5_SINK_CF_48_MULTICHANNEL_p.lock";
-        const char *lk2 = "/run/smartx/smartx_MGU_GW_2_SINK_CF_48_MULTICHANNEL_p.lock";
-        cands[nc++] = (PcmCandidate){ "avb:MGU_GW_5_SINK_CF_48_MULTICHANNEL", lk, 6u, ASD20D_INTERNAL_RATE };
-        cands[nc++] = (PcmCandidate){ "plug:avb:MGU_GW_5_SINK_CF_48_MULTICHANNEL", lk, 6u, ASD20D_INTERNAL_RATE };
-        cands[nc++] = (PcmCandidate){ "smartx:MGU_GW_5_SINK_CF_48_MULTICHANNEL", lk, 6u, ASD20D_INTERNAL_RATE };
-        cands[nc++] = (PcmCandidate){ DEFAULT_AVB_GW5_PCM, lk, 6u, ASD20D_INTERNAL_RATE };
+        const char *lk1 = "/run/smartx/avb_MGU_GW_1_SINK_CF_48_MULTICHANNEL_p.lock";
+        const char *lk5 = "/run/smartx/avb_MGU_GW_5_SINK_CF_48_MULTICHANNEL_p.lock";
+        const char *lk2 = "/run/smartx/avb_MGU_GW_2_SINK_CF_48_MULTICHANNEL_p.lock";
+        const char *lk1s = "/run/smartx/avb_MGU_GW_1_SINK_CF_48_STEREO_p.lock";
+        const char *lk5s = "/run/smartx/avb_MGU_GW_5_SINK_CF_48_STEREO_p.lock";
+        const char *lk2s = "/run/smartx/avb_MGU_GW_2_SINK_CF_48_STEREO_p.lock";
+        cands[nc++] = (PcmCandidate){ "avb:MGU_GW_1_SINK_CF_48_MULTICHANNEL", lk1, 6u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ "avb:MGU_GW_5_SINK_CF_48_MULTICHANNEL", lk5, 6u, ASD20D_INTERNAL_RATE };
         cands[nc++] = (PcmCandidate){ "avb:MGU_GW_2_SINK_CF_48_MULTICHANNEL", lk2, 6u, ASD20D_INTERNAL_RATE };
-        cands[nc++] = (PcmCandidate){ "smartx:MGU_GW_2_SINK_CF_48_MULTICHANNEL", lk2, 6u, ASD20D_INTERNAL_RATE };
-        cands[nc++] = (PcmCandidate){ "avb:MGU_GW_5_SINK_CF_48_STEREO", lk, 2u, ASD20D_INTERNAL_RATE };
-        cands[nc++] = (PcmCandidate){ "plug:smartx:MGU_GW_5_SINK_CF_48_STEREO", lk, 2u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ "avb:MGU_GW_1_SINK_CF_48_STEREO", lk1s, 2u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ "avb:MGU_GW_5_SINK_CF_48_STEREO", lk5s, 2u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ "avb:MGU_GW_2_SINK_CF_48_STEREO", lk2s, 2u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ "plug:avb:MGU_GW_1_SINK_CF_48_MULTICHANNEL", lk1, 6u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ "plug:avb:MGU_GW_5_SINK_CF_48_MULTICHANNEL", lk5, 6u, ASD20D_INTERNAL_RATE };
     } else if (target_mode == ASD_OUT_SMARTX_NAVI) {
         const char *lk = "/run/smartx/smartx_Nuance_Navi_physical_Source_CF_24_MONO_p.lock";
         cands[nc++] = (PcmCandidate){ "smartx:Nuance_Navi_physical_Source_CF_24_MONO", lk, 1u, ASD20D_OVERLAY_RATE };
@@ -309,6 +316,8 @@ static void *opener_thread(void *arg) {
         cands[nc++] = (PcmCandidate){ "smartx:Media_Overlay_Converter_Source_CF_24_MONO", g_overlay_lock, 1u, ASD20D_OVERLAY_RATE };
         cands[nc++] = (PcmCandidate){ g_overlay_pcm, g_overlay_lock, 1u, ASD20D_OVERLAY_RATE };
     }
+
+    int verbose_log = (target_mode != g_last_open_fail_mode || (g_open_fail_streak % 30u) == 0u);
 
     int fmt_s16 = 2; /* SND_PCM_FORMAT_S16_LE fallback */
     if (g_alsa.format_value) {
@@ -332,7 +341,9 @@ static void *opener_thread(void *arg) {
         int err = g_alsa.open(&cand_pcm, c->pcm, 0 /* PLAYBACK */, 1 /* NONBLOCK */);
         if (err || !cand_pcm) {
             last_err = err ? err : -EIO;
-            log_pcm_err("open_fail", c->pcm, c->channels, c->rate, 0u, 0, last_err);
+            if (verbose_log) {
+                log_pcm_err("open_fail", c->pcm, c->channels, c->rate, 0u, 0, last_err);
+            }
             continue;
         }
         int ok = 0;
@@ -357,7 +368,9 @@ static void *opener_thread(void *arg) {
                     ok = 1;
                 } else {
                     last_err = pe;
-                    log_pcm_err("params_fail", c->pcm, c->channels, c->rate, kBuffers[bi], sr, pe);
+                    if (verbose_log) {
+                        log_pcm_err("params_fail", c->pcm, c->channels, c->rate, kBuffers[bi], sr, pe);
+                    }
                 }
             }
         }
@@ -368,6 +381,25 @@ static void *opener_thread(void *arg) {
             if (chmod(c->lock, 0660) != 0) {
                 log_msg("chmod smartx lock", strerror(errno));
             }
+        }
+    }
+
+    if (pcm) {
+        g_last_open_fail_mode = 255u;
+        g_open_fail_streak = 0u;
+    } else {
+        if (target_mode != g_last_open_fail_mode) {
+            g_last_open_fail_mode = target_mode;
+            g_open_fail_streak = 1u;
+        } else {
+            g_open_fail_streak++;
+        }
+        if (!verbose_log && (g_open_fail_streak % 30u) == 0u) {
+            char smsg[128];
+            snprintf(smsg, sizeof(smsg), "mode=%u tries=%u err=%d (%s)",
+                     (unsigned)target_mode, (unsigned)g_open_fail_streak, last_err,
+                     g_alsa.strerror ? g_alsa.strerror(last_err) : "?");
+            log_msg("ALSA open still failing", smsg);
         }
     }
 
@@ -456,7 +488,6 @@ static void render_ping_block(int16_t *out, uint32_t frames, unsigned channels, 
 
 static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, unsigned rate,
                            unsigned long buf_frames, unsigned long per_frames) {
-    (void)pcm_mode;
     AsdDsp dsp;
     asd_dsp_init(&dsp);
     int16_t out24[ASD20D_BLOCK_24K];
@@ -484,6 +515,10 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
     uint8_t last_ping_ch = 0u;
     int failed = 0;
     double fade_out_s = 0.0;
+    int started_logged = 0;
+    int start_err_logged = 0;
+    double pace_wait_since = 0.0;
+    int pace_wait_logged = 0;
 
     __atomic_store_n(&g_stat.max_block_us, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_stat.underruns, 0, __ATOMIC_RELAXED);
@@ -496,7 +531,22 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
 
     for (;;) {
         int stopping = __atomic_load_n(&g_stop_req, __ATOMIC_RELAXED);
+        int pcm_state = 3; /* assume RUNNING if state() unavailable */
         if (!stopping) {
+            pcm_state = g_alsa.state ? g_alsa.state(pcm) : 3;
+            if (pcm_state == 4 /* SND_PCM_STATE_XRUN */) {
+                __atomic_add_fetch(&g_stat.underruns, 1, __ATOMIC_RELAXED);
+                int rr = g_alsa.prepare
+                    ? g_alsa.prepare(pcm)
+                    : g_alsa.recover(pcm, -EPIPE, 1);
+                if (rr < 0) {
+                    log_msg("ALSA state/recover failed", g_alsa.strerror(rr));
+                    failed = 1;
+                    break;
+                }
+                pcm_state = 2; /* PREPARED */
+            }
+
             long pending = -1;
             if (g_alsa.delay) {
                 long d = 0;
@@ -514,6 +564,7 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
                         break;
                     }
                     pending = 0;
+                    pcm_state = 2; /* PREPARED */
                 }
             }
             if (pending < 0 && buf_frames > 0) {
@@ -522,10 +573,46 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
                     pending = (buf_frames > (unsigned long)av) ? (long)(buf_frames - (unsigned long)av) : 0;
                 }
             }
-            if (pending >= 0 && (unsigned long)pending >= target_fill) {
+
+            if (pcm_state == 2 /* PREPARED */ && pending > 0) {
+                unsigned long start_at = (per_frames > 0 && per_frames < target_fill) ? per_frames : target_fill;
+                if ((unsigned long)pending >= start_at && g_alsa.start) {
+                    int sr = g_alsa.start(pcm);
+                    if (sr == 0) {
+                        pcm_state = 3; /* RUNNING */
+                        if (!started_logged) {
+                            char sm[128];
+                            snprintf(sm, sizeof(sm), "mode=%u ch=%u pending=%ld buf=%lu per=%lu",
+                                     (unsigned)pcm_mode, ch, pending, buf_frames, per_frames);
+                            log_msg("PCM started", sm);
+                            started_logged = 1;
+                        }
+                    } else if (!start_err_logged) {
+                        char se[128];
+                        snprintf(se, sizeof(se), "err=%d (%s) pending=%ld",
+                                 sr, g_alsa.strerror ? g_alsa.strerror(sr) : "?", pending);
+                        log_msg("PCM start_err", se);
+                        start_err_logged = 1;
+                    }
+                }
+            }
+
+            if (pcm_state == 3 /* RUNNING */ && pending >= 0 && (unsigned long)pending >= target_fill) {
+                double now_w = now_mono_s();
+                if (pace_wait_since == 0.0) pace_wait_since = now_w;
+                if (!pace_wait_logged && (now_w - pace_wait_since) > 1.0) {
+                    long av = g_alsa.avail_update ? g_alsa.avail_update(pcm) : -1;
+                    char wm[160];
+                    snprintf(wm, sizeof(wm), "state=%d pending=%ld avail=%ld target=%lu buf=%lu per=%lu",
+                             pcm_state, pending, av, target_fill, buf_frames, per_frames);
+                    log_msg("PCM pace wait >1s", wm);
+                    pace_wait_logged = 1;
+                }
                 sleep_ms((unsigned long)pending >= target_fill + block_frames ? 3 : 2);
                 continue;
             }
+            pace_wait_since = 0.0;
+            pace_wait_logged = 0;
         }
 
         AsdAsk a;
@@ -600,6 +687,8 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
             long w = g_alsa.writei(pcm, ptr, block_frames - off);
             if (w > 0) {
                 off += (unsigned long)w;
+                pace_wait_since = 0.0;
+                pace_wait_logged = 0;
                 pthread_mutex_lock(&g_mu);
                 g_stat.last_moved_s = now_mono_s();
                 pthread_mutex_unlock(&g_mu);
@@ -623,6 +712,13 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
             if (++retries > 10) { failed = 1; break; }
         }
         if (failed) break;
+        if (!stopping && pcm_state == 2 && !started_logged && g_alsa.state && g_alsa.state(pcm) == 3) {
+            char sm[128];
+            snprintf(sm, sizeof(sm), "mode=%u ch=%u buf=%lu per=%lu",
+                     (unsigned)pcm_mode, ch, buf_frames, per_frames);
+            log_msg("PCM started (auto)", sm);
+            started_logged = 1;
+        }
     }
 
     if (rt) {
@@ -969,6 +1065,167 @@ static void dump_daemon_cmdlines(FILE *fp) {
     closedir(d);
 }
 
+static void dump_smartx_locks(FILE *fp) {
+    DIR *d = opendir("/run/smartx");
+    if (!d) {
+        fprintf(fp, "(/run/smartx unavailable: %s)\n", strerror(errno));
+        return;
+    }
+    struct dirent *ent;
+    int count = 0;
+    while ((ent = readdir(d)) != NULL && count < 128) {
+        if (ent->d_name[0] == '.') continue;
+        count++;
+        char full[512];
+        int n = snprintf(full, sizeof(full), "/run/smartx/%s", ent->d_name);
+        if (n < 0 || n >= (int)sizeof(full)) continue;
+        struct stat st;
+        if (syscall(SYS_stat, full, &st) != 0) {
+            fprintf(fp, "%s stat_err=%s\n", ent->d_name, strerror(errno));
+            continue;
+        }
+        fprintf(fp, "%s uid=%lu gid=%lu mode=0%o ino=%lu size=%lu",
+                ent->d_name,
+                (unsigned long)st.st_uid,
+                (unsigned long)st.st_gid,
+                (unsigned)(st.st_mode & 0777u),
+                (unsigned long)st.st_ino,
+                (unsigned long)st.st_size);
+        if (st.st_size > 0 && st.st_size <= 64) {
+            int fd = open(full, O_RDONLY);
+            if (fd >= 0) {
+                unsigned char cbuf[32];
+                ssize_t r = read(fd, cbuf, sizeof(cbuf));
+                close(fd);
+                if (r > 0) {
+                    fputs(" content=\"", fp);
+                    for (ssize_t i = 0; i < r; ++i) {
+                        unsigned char b = cbuf[i];
+                        fputc((b >= 32u && b <= 126u && b != '"') ? (int)b : '.', fp);
+                    }
+                    fputc('"', fp);
+                }
+            }
+        }
+        fputc('\n', fp);
+    }
+    if (count == 0) fprintf(fp, "(empty)\n");
+    closedir(d);
+}
+
+static void read_proc_comm(const char *pid_str, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return;
+    out[0] = '\0';
+    if (!pid_str || pid_str[0] < '0' || pid_str[0] > '9') return;
+    char cpath[320];
+    int n = snprintf(cpath, sizeof(cpath), "/proc/%s/comm", pid_str);
+    if (n < 0 || n >= (int)sizeof(cpath)) return;
+    int fd = open(cpath, O_RDONLY);
+    if (fd < 0) return;
+    ssize_t r = read(fd, out, out_sz - 1);
+    close(fd);
+    if (r <= 0) { out[0] = '\0'; return; }
+    out[r] = '\0';
+    while (r > 0 && (out[r - 1] == '\n' || out[r - 1] == '\r')) out[--r] = '\0';
+}
+
+static void dump_proc_locks(FILE *fp) {
+    fprintf(fp, "--- /proc/locks ---\n");
+    int fd = open("/proc/locks", O_RDONLY);
+    if (fd < 0) {
+        fprintf(fp, "(/proc/locks unavailable: %s)\n", strerror(errno));
+        return;
+    }
+    static char lbuf[16385];
+    size_t tot = 0;
+    while (tot < 16384u) {
+        ssize_t r = read(fd, lbuf + tot, 16384u - tot);
+        if (r <= 0) break;
+        tot += (size_t)r;
+    }
+    close(fd);
+    lbuf[tot] = '\0';
+    if (tot == 0) {
+        fprintf(fp, "(empty)\n");
+        return;
+    }
+
+    int total_lines = 0;
+    for (size_t i = 0; i < tot; ++i) {
+        if (lbuf[i] == '\n') total_lines++;
+    }
+    int filter_types = (total_lines > 80);
+
+    int printed = 0;
+    char *p = lbuf;
+    while (*p && printed < 80) {
+        char *nl = strchr(p, '\n');
+        if (nl) *nl = '\0';
+        if (p[0] != '\0') {
+            int keep = !filter_types ||
+                       strstr(p, "POSIX") != NULL ||
+                       strstr(p, "FLOCK") != NULL ||
+                       strstr(p, "OFDLCK") != NULL;
+            if (keep) {
+                /* 5th whitespace-separated token in /proc/locks is PID */
+                char pid_tok[32];
+                pid_tok[0] = '\0';
+                const char *s = p;
+                for (int tok = 1; tok <= 5 && *s; ++tok) {
+                    while (*s == ' ' || *s == '\t') s++;
+                    const char *start = s;
+                    while (*s && *s != ' ' && *s != '\t') s++;
+                    if (tok == 5) {
+                        size_t len = (size_t)(s - start);
+                        if (len >= sizeof(pid_tok)) len = sizeof(pid_tok) - 1;
+                        memcpy(pid_tok, start, len);
+                        pid_tok[len] = '\0';
+                    }
+                }
+                char comm[64];
+                read_proc_comm(pid_tok, comm, sizeof(comm));
+                if (comm[0]) fprintf(fp, "%s comm=%s\n", p, comm);
+                else fprintf(fp, "%s\n", p);
+                printed++;
+            }
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    if (printed == 0) fprintf(fp, "(no matching locks)\n");
+}
+
+static void scan_avb_config_dir(FILE *fp, const char *dir_path, int *found, int max_found) {
+    if (*found >= max_found) return;
+    DIR *d = opendir(dir_path);
+    if (!d) {
+        fprintf(fp, "%s: (unavailable: %s)\n", dir_path, strerror(errno));
+        return;
+    }
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL && *found < max_found) {
+        if (ent->d_name[0] == '.') continue;
+        if (!str_contains_ci(ent->d_name, ".so")) continue;
+        if (!str_contains_ci(ent->d_name, "avb_configuration") &&
+            !str_contains_ci(ent->d_name, "avb_bmw")) {
+            continue;
+        }
+        char full[512];
+        int n = snprintf(full, sizeof(full), "%s/%s", dir_path, ent->d_name);
+        if (n < 0 || n >= (int)sizeof(full)) continue;
+        dump_so_strings(fp, full);
+        (*found)++;
+    }
+    closedir(d);
+}
+
+static void dump_avb_config_plugins(FILE *fp) {
+    int found = 0;
+    scan_avb_config_dir(fp, "/usr/lib", &found, 2);
+    scan_avb_config_dir(fp, "/usr/lib/ias", &found, 2);
+    if (found == 0) fprintf(fp, "(none found)\n");
+}
+
 static void dump_avb_diagnostics(int fd) {
     if (fd < 0) return;
     FILE *fp = fdopen(fd, "w");
@@ -1004,6 +1261,13 @@ static void dump_avb_diagnostics(int fd) {
     for (int i = 0; i < navb_sos; ++i) {
         dump_so_strings(fp, avb_sos[i]);
     }
+
+    fprintf(fp, "\n=== /run/smartx LOCKS & /proc/locks ===\n");
+    dump_smartx_locks(fp);
+    dump_proc_locks(fp);
+
+    fprintf(fp, "\n=== AVB CONFIG PLUGINS ===\n");
+    dump_avb_config_plugins(fp);
 
     fprintf(fp, "\n=== SHM CONNECTION & RINGBUFFER HEADERS (READ-ONLY) ===\n");
     static const char *const kEps[] = {

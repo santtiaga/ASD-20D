@@ -46,7 +46,7 @@ function makeMockSignals(handlers) {
     };
 }
 
-test('client.js v0.2.7 packAsk and parseSay 48B/32B framing + pingCh 1..8', () => {
+test('client.js v0.2.8 packAsk and parseSay 48B/32B framing + pingCh 1..8', () => {
     const buf = client.packAsk({
         rpm: 3150, torqueNm: 380, maxTorqueNm: 400, speedKmh: 92, dtS: 0.05,
         on: true, fresh: client.FRESH_TORQUE, preset: 2, outputMode: 3, volume: 75,
@@ -241,7 +241,11 @@ test('audio_probe.js read-only scan, 5.1/AVB detection, engine.log/smartx/AM bin
             ]}),
             getListMainConnections: () => ({ listMainConnections: [
                 { mainConnectionID: 7, sourceID: 287, sinkID: FRONT_SINK_ID, connectionState: 2 }
-            ]})
+            ]}),
+            getListMainSinkSoundProperties: (args) => {
+                assert.equal(args.sinkID, MAIN_SINK_ID);
+                return { listMainSinkSoundProperties: [{ type: 1, value: 0 }] };
+            }
         });
         const route = new OverlayRoute({ signals, dataDir: tmpData });
         const report = await audioProbe.runAudioProbe({ root: tmpRoot, route, dataDir: tmpData });
@@ -272,6 +276,19 @@ test('audio_probe.js read-only scan, 5.1/AVB detection, engine.log/smartx/AM bin
         assert.equal(report.am.sinks.length, 1);
         assert.equal(report.am.sources.length, 3);
         assert.equal(report.am.connections.length, 1);
+        assert.deepEqual(report.am.mainSinkSoundProps, [{ type: 1, value: 0 }]);
+
+        // Verify graceful empty array when getListMainSinkSoundProperties errors
+        const errSignals = makeMockSignals({
+            getListMainSinks: () => ({ listMainSinks: [] }),
+            getListMainSources: () => ({ listMainSources: [] }),
+            getListMainConnections: () => ({ listMainConnections: [] }),
+            getListMainSinkSoundProperties: () => { throw new Error('unsupported'); }
+        });
+        const errRoute = new OverlayRoute({ signals: errSignals, dataDir: tmpData });
+        const errAll = await errRoute.inspectAll();
+        assert.deepEqual(errAll.mainSinkSoundProps, []);
+        assert.ok(errAll.errors.some((e) => e.includes('getListMainSinkSoundProperties')));
 
         // JSON export written atomically
         const jsonPath = path.join(tmpData, audioProbe.REPORT_FILE);
@@ -521,7 +538,7 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     const srv = new wifiLog.WifiLogServer({
         port: 0,
         host: '127.0.0.1',
-        getEngineLog: () => 'asd20d-engine: ready: 0.2.7\n',
+        getEngineLog: () => 'asd20d-engine: ready: 0.2.8\n',
         getAvbDiag: () => '=== ALSA PLUGINS ===\nlibasound_module_pcm_smartx.so\n',
         getProbeJson: () => '{"ok":true}',
         getBundle: (fresh) => Promise.resolve('BUNDLE fresh=' + fresh + ' READY AVB PROBE')
@@ -549,7 +566,7 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         assert.ok(bdl.body.includes('fresh=true'));
         const elog = await req('GET', '/engine.log');
         assert.equal(elog.status, 200);
-        assert.ok(elog.body.includes('ready: 0.2.7'));
+        assert.ok(elog.body.includes('ready: 0.2.8'));
         const avb = await req('GET', '/avb.txt');
         assert.equal(avb.status, 200);
         assert.ok(avb.body.includes('ALSA PLUGINS'));
@@ -563,15 +580,15 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     }
 });
 
-test('mgu-repo.json v0.2.7 schema: 1 integrity, on-car oap-sdk build, and renderd tools', () => {
+test('mgu-repo.json v0.2.8 schema: 1 integrity, on-car oap-sdk build, and renderd tools', () => {
     const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
     assert.equal(repo.schema, 1);
     const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
     const appComp = repo.components.find((c) => c.id === 'asd20d');
     assert.ok(engineComp && appComp);
-    assert.equal(engineComp.version, '0.2.7');
+    assert.equal(engineComp.version, '0.2.8');
     assert.equal(appComp.requires['mgu-deploy'], '0.6.1');
-    assert.equal(appComp.requires['asd20d-engine'], '0.2.7');
+    assert.equal(appComp.requires['asd20d-engine'], '0.2.8');
     assert.equal(appComp.requires['idrive7-renderd'], '2.1.19');
     assert.equal(appComp.requires['mgu-inputgate'], '1.1.0');
     assert.equal(appComp.build.python, 'kit/tools/build.py');
@@ -593,7 +610,7 @@ test('asd20d-engine systemd unit, component.json, postInstall, fw helper, and EL
     assert.ok(svc.includes('ExecStart=/var/opt/asd20d-engine/current/asd20d-engine --log /run/asd20d-engine.log'));
     assert.ok(svc.includes('StartLimitIntervalSec=0'));
     const comp = JSON.parse(fs.readFileSync(path.join(ROOT, 'native', 'asd20d-engine', 'prebuilt', 'component.json'), 'utf8'));
-    assert.equal(comp.version, '0.2.7');
+    assert.equal(comp.version, '0.2.8');
     assert.notEqual(comp.keepRunning, true, 'component.json must not set keepRunning: true');
     assert.ok(Array.isArray(comp.postInstall) && comp.postInstall.includes('asd20d-engine-postinstall.sh'));
     assert.ok(Array.isArray(comp.files) && comp.files.some((f) => f.path === 'asd20d-fw.sh'));

@@ -1,0 +1,32 @@
+{
+  "id": "asd20d-engine",
+  "kind": "tool",
+  "version": "0.1.0",
+  "title": "ASD-20D Engine",
+  "description": "Low-latency pure-C two-band engine sound synthesizer for BMW G31/G30 LCI 520d (B47D20). Outputs to SmartX overlay (24 kHz mono, 21.3 ms buffer) or CarPlay mix fallback.",
+  "mguHmi": [
+    "ID7"
+  ],
+  "optional": false,
+  "uninstallable": true,
+  "requires": {
+    "mgu-deploy": "0.6.1"
+  },
+  "files": [
+    { "path": "asd20d-engine", "mode": "0755" },
+    { "path": "SOURCE_SHA256", "mode": "0644" },
+    { "path": "LICENSE", "mode": "0644" }
+  ],
+  "units": [
+    { "name": "asd20d-engine.service" }
+  ],
+  "enable": [
+    { "unit": "asd20d-engine.service", "target": "oapcontroller.service" }
+  ],
+  "recmgr": [
+    "asd20d-engine"
+  ],
+  "restart": [
+    "asd20d-engine.service"
+  ]
+}

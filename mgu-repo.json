@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "components": [
+    {
+      "id": "asd20d-engine",
+      "kind": "tool",
+      "path": "native/asd20d-engine/prebuilt",
+      "requires": {
+        "mgu-deploy": "0.6.1"
+      }
+    },
+    {
+      "id": "asd20d",
+      "kind": "app",
+      "path": "apps/asd20d",
+      "manifest": "app.json",
+      "icon": "icon.png",
+      "mguHmi": [
+        "ID7"
+      ],
+      "requires": {
+        "asd20d-engine": "0.1.0"
+      },
+      "build": {
+        "node": "tools/prebuilt.js",
+        "args": [
+          "{dir}",
+          "{id}",
+          "{version}"
+        ],
+        "output": "{dir}/prebuilt/{id}@{version}.tgz"
+      }
+    }
+  ]
+}

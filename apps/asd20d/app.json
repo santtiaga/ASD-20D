@@ -1,0 +1,147 @@
+{
+  "id": "asd20d",
+  "title": "ASD 20d",
+  "description": "Low-latency two-band Active Sound for BMW G31/G30 LCI 520d (B47D20 MHEV + ZF 8HP + SA688 HK): warm I6 body (Band 1) + nonlinear upper-mid bloom (Band 2) with sharp torque-drop cut on shifts. Powered by native C asd20d-engine (SmartX overlay primary, CarPlay mix fallback).",
+  "version": "0.1.0",
+  "vendor": "santtiaga",
+  "loggingId": "A20D",
+  "iconGlyph": "sound",
+  "mguHmi": [
+    "ID7"
+  ],
+  "requires": {
+    "asd20d-engine": "0.1.0"
+  },
+  "signals": {
+    "de.bmw.infotainment.vehicle.CDS": {
+      "statusEngineSpeed2": "rs"
+    },
+    "de.bmw.infotainment.drivingexcitement.FES": {
+      "_optional": "Falls back to longitudinal acceleration when crankshaft torque is unavailable",
+      "statusActualValueTorque2": "rs"
+    },
+    "de.bmw.infotainment.vehicle.Vehicle2": {
+      "_optional": "Used for speed and reverse-gear mute gating",
+      "statusCarSpeed2": "rs"
+    },
+    "de.bmw.infotainment.vehicle.CDS2": {
+      "_optional": "Fallback load source via longitudinal acceleration",
+      "statusLongitudinalAccelerationMassCenter": "rs"
+    },
+    "org.genivi.am.commandinterface.CommandControl": {
+      "_instances": "1",
+      "_optional": "Required for SmartX overlay speaker routing (OAPGenericOverlay -> MediaSink_Front)",
+      "_methods": [
+        "getListMainSources",
+        "getListMainSinks",
+        "getListMainConnections",
+        "connect",
+        "disconnect"
+      ]
+    },
+    "de.bmw.infotainment.communications.Phone": {
+      "_optional": "Auto-mutes during phone calls",
+      "aggregatedCallState": "rs"
+    },
+    "de.bmw.infrastructure.VehicleCondition": {
+      "_optional": "Reads ignition state for safe standby",
+      "VehicleCondition": "s"
+    }
+  },
+  "screens": [
+    {
+      "name": "MAIN",
+      "title": "ASD 20d",
+      "kind": "menu",
+      "settings": true,
+      "items": [
+        ["text", "STATUS", "Starting ASD-20D engine..."],
+        ["button", "BTN_TOGGLE", "Sound: OFF"],
+        ["button", "BTN_PRESET", "Preset: B57 Deep"],
+        ["button", "BTN_DEMO", "Demo preview (8 s)"],
+        ["button", "BTN_DIAG", "Diagnostics"]
+      ]
+    },
+    {
+      "name": "DIAG",
+      "title": "Diagnostics",
+      "kind": "menu",
+      "items": [
+        ["scroll", "DIAG_TEXT", "Loading diagnostics..."],
+        ["button", "BTN_REFRESH_DIAG", "Refresh"]
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "key": "preset",
+      "label": "Sound preset",
+      "type": "choice",
+      "default": 0,
+      "options": [
+        [0, "B57 Deep (540d)"],
+        [1, "B57 Sport (M550d)"],
+        [2, "B58 Silk (I6)"],
+        [3, "V8 Low"]
+      ]
+    },
+    {
+      "key": "output_mode",
+      "label": "Output backend",
+      "type": "choice",
+      "default": 0,
+      "options": [
+        [0, "SmartX Overlay (low latency)"],
+        [1, "CarPlay Mix (via Equalizer DSP)"]
+      ]
+    },
+    {
+      "key": "volume",
+      "label": "Master volume",
+      "type": "number",
+      "unit": "%",
+      "default": 55,
+      "steps": [10, 20, 30, 40, 50, 55, 65, 75, 85, 100]
+    },
+    {
+      "key": "hump_pct",
+      "label": "Band 1 body (45-220 Hz)",
+      "type": "number",
+      "unit": "%",
+      "default": 100,
+      "steps": [0, 25, 50, 75, 100, 115, 130, 150]
+    },
+    {
+      "key": "high_pct",
+      "label": "Band 2 bloom (250-1250 Hz)",
+      "type": "number",
+      "unit": "%",
+      "default": 100,
+      "steps": [0, 25, 50, 75, 100, 115, 130, 150]
+    },
+    {
+      "key": "high_attack",
+      "label": "Band 2 bloom attack",
+      "type": "number",
+      "unit": "ms",
+      "default": 300,
+      "steps": [150, 200, 250, 300, 350, 450, 600]
+    },
+    {
+      "key": "high_release",
+      "label": "Band 2 shift/lift cut",
+      "type": "number",
+      "unit": "ms",
+      "default": 50,
+      "steps": [20, 30, 40, 50, 70, 100, 150, 250]
+    },
+    {
+      "key": "max_torque",
+      "label": "Engine max torque",
+      "type": "number",
+      "unit": "Nm",
+      "default": 400,
+      "steps": [300, 350, 400, 450, 500, 600, 700]
+    }
+  ]
+}

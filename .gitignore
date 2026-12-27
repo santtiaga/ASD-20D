@@ -1,0 +1,12 @@
+dist/
+build/
+*.o
+*.wav
+*.tmp
+*.log
+__pycache__/
+*.pyc
+.DS_Store
+oap-sdk/
+node_modules/
+/tmp/

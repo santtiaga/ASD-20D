@@ -340,7 +340,13 @@ function readEngineLogTail(fsMod, pjoin, maxLines) {
     return lines;
 }
 
-var ENGINE_STATUS_RE = /PCM opened|ALSA|open_fail|params_fail|SmartX PCM closed|dropped root|ready/i;
+var ENGINE_STATUS_RE = /PCM opened|ALSA|open_fail|params_fail|SmartX PCM closed|dropped root|ready|avb diag|ping start/i;
+var AVB_DIAG_PATH = '/run/asd20d-avb-diag.txt';
+var MEDIA_CONFIG_XMLS = [
+    '/etc/mediaconfig/mediaapp_config_hu.xml',
+    '/etc/mediaconfig/mediaengine_config_hu.xml'
+];
+var MEDIA_XML_RE = /OapGeneric|Overlay|MediaSink|SmartX|AVB|MGU_GW|MULTICHANNEL|COMBINED|CF_48|CF_24|CarPlay|CarLife|ASD/i;
 
 function readEngineStatusLine(fsMod, pjoin) {
     var lines = readEngineLogTail(fsMod, pjoin, 24);
@@ -349,6 +355,41 @@ function readEngineStatusLine(fsMod, pjoin) {
         if (ENGINE_STATUS_RE.test(lines[i])) return lines[i];
     }
     return lines[lines.length - 1];
+}
+
+function readFullEngineLog(fsMod, pjoin) {
+    var fm = fsMod || fsDefault;
+    var pj = pjoin || makePathHelper('');
+    var raw = readTail(fm, pj(ENGINE_LOG_PATH), 131072);
+    if (!raw) raw = readTail(fm, pj(ENGINE_LOG_FALLBACK), 131072);
+    return raw || '';
+}
+
+function readAvbDiagText(fsMod, pjoin) {
+    var fm = fsMod || fsDefault;
+    var pj = pjoin || makePathHelper('');
+    return readTail(fm, pj(AVB_DIAG_PATH), 131072) || '';
+}
+
+function readMediaConfigSnippets(fsMod, pjoin) {
+    var fm = fsMod || fsDefault;
+    var pj = pjoin || makePathHelper('');
+    var out = [];
+    for (var i = 0; i < MEDIA_CONFIG_XMLS.length && out.length < 160; i++) {
+        var fp = MEDIA_CONFIG_XMLS[i];
+        var raw = safeRead(fm, pj(fp), 262144);
+        if (!raw) continue;
+        var lines = raw.split(/\r?\n/);
+        var fileHits = 0;
+        for (var j = 0; j < lines.length && out.length < 160; j++) {
+            var l = lines[j].trim();
+            if (!l || !MEDIA_XML_RE.test(l)) continue;
+            if (fileHits === 0) out.push('--- ' + fp + ' ---');
+            out.push(trunc(l, 220));
+            fileHits++;
+        }
+    }
+    return out;
 }
 
 function readSmartxConf(fsMod, pjoin) {
@@ -391,11 +432,39 @@ function extractAsciiMatches(buf, maxHits) {
     return hits;
 }
 
+function amBinPriority(name) {
+    if (name === 'AVBSourceSinkMGU.bin') return 0;
+    if (name === 'AVBConfig.bin') return 1;
+    if (name === 'DOMAIN_AVB.bin') return 2;
+    if (name === 'DOMAIN_MGU.bin') return 3;
+    if (/^SmartXMGU/i.test(name)) return 4;
+    if (name === 'domains.bin') return 5;
+    if (/^ram/i.test(name)) return 6;
+    if (name === 'volumeControls.bin') return 7;
+    return 8;
+}
+
 function scanAmBinaries(fsMod, pjoin) {
     var results = [];
     var maxBytes = 262144;
-    for (var i = 0; i < AM_BIN_FILES.length; i++) {
-        var fp = AM_BIN_FILES[i];
+    var amDir = '/usr/share/audiomanager';
+    var entries = safeReaddir(fsMod, pjoin(amDir)).filter(function (n) { return /\.bin$/i.test(n); });
+    var files = [];
+    if (entries.length) {
+        entries.sort(function (a, b) {
+            var pa = amBinPriority(a);
+            var pb = amBinPriority(b);
+            if (pa !== pb) return pa - pb;
+            return a < b ? -1 : (a > b ? 1 : 0);
+        });
+        for (var ei = 0; ei < entries.length && files.length < 12; ei++) {
+            files.push(path.join(amDir, entries[ei]));
+        }
+    } else {
+        files = AM_BIN_FILES.slice();
+    }
+    for (var i = 0; i < files.length; i++) {
+        var fp = files[i];
         var full = pjoin(fp);
         var fd;
         var hits = [];
@@ -820,6 +889,9 @@ module.exports = {
     buildProbePages: buildProbePages,
     readEngineLogTail: readEngineLogTail,
     readEngineStatusLine: readEngineStatusLine,
+    readFullEngineLog: readFullEngineLog,
+    readAvbDiagText: readAvbDiagText,
+    readMediaConfigSnippets: readMediaConfigSnippets,
     trunc: trunc,
     REPORT_FILE: REPORT_FILE,
     CONFIG_DIRS: CONFIG_DIRS

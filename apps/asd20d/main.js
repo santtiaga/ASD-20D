@@ -1,6 +1,6 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// ASD 20d v0.2.6 — iDrive 7 OAP app with MGU22 (ID8) 60 fps UI for BMW
+// ASD 20d v0.2.7 — iDrive 7 OAP app with MGU22 (ID8) 60 fps UI for BMW
 // G31/G30 LCI 520d (B47D20 MHEV + ZF 8HP + SA688 Harman Kardon).
 // Strict Node 8 / ES2017 compatible.
 var clientMod = require('./client');
@@ -8,12 +8,14 @@ var routeMod = require('./route');
 var bus = require('./signals_bus');
 var uiMgu22 = require('./ui_mgu22');
 var audioProbeMod = require('./audio_probe');
+var wifiLogMod = require('./wifi_log');
 
 var EngineClient = clientMod.EngineClient;
 var OverlayRoute = routeMod.OverlayRoute;
 
 var PRESET_NAMES = ['B57 Deep', 'B57 Sport', 'B58 Silk', 'V8 Low'];
-var PING_LABELS = ['', 'FL', 'FR', 'FC', 'LFE', 'RL', 'RR'];
+var PING_LABELS = ['', 'CH1 (0)', 'CH2 (1)', 'CH3 (2)', 'CH4 (3)', 'CH5 (4)', 'CH6 (5)', 'CH7 (6)', 'CH8 (7)'];
+var PING_STEP_MS = 3000;
 var BLOOM_STEPS = [150, 200, 250, 300, 350, 450, 600];
 var CUT_STEPS = [20, 30, 40, 50, 70, 100, 150, 250];
 var CALL_ACTIVE_RE = /ACTIVE|RING|DIALING|HOLD|ALERT/i;
@@ -152,6 +154,93 @@ function createController(ctx, deps) {
         var m = Math.round(numSetting(settings, 'output_mode', 0));
         return (m >= 0 && m <= 4) ? m : 0;
     }
+
+    function maxPingCh() {
+        return activeOutputMode() === 2 ? 8 : 6;
+    }
+
+    function probeRootOpt() {
+        return (d.probeOpts && d.probeOpts.root) ? d.probeOpts.root : '';
+    }
+
+    function probePathHelper(absPath) {
+        var r = probeRootOpt();
+        if (!r) return absPath;
+        return require('path').join(r, String(absPath).replace(/^\/+/, ''));
+    }
+
+    function getFullEngineLog() {
+        try { return audioProbeMod.readFullEngineLog(null, probePathHelper); }
+        catch (e) { return ''; }
+    }
+
+    function getAvbDiagText() {
+        try { return audioProbeMod.readAvbDiagText(null, probePathHelper); }
+        catch (e) { return ''; }
+    }
+
+    function getProbeJsonText() {
+        try { return probeReport ? JSON.stringify(probeReport, null, 2) : '{}'; }
+        catch (e) { return '{}'; }
+    }
+
+    function buildBundleText(fresh) {
+        var runP;
+        if (fresh || !probeReport) {
+            var opts = Object.assign({
+                route: route,
+                signals: signals,
+                dataDir: ctx.dataDir
+            }, d.probeOpts || {});
+            runP = audioProbeMod.runAudioProbe(opts).then(function (rep) {
+                probeReport = rep;
+                var built = audioProbeMod.buildProbePages(rep, uiMgu22.PROBE_ROWS_PER_PAGE);
+                probePages = built.pages;
+                probeSections = built.sections;
+                return rep;
+            }, function () {
+                return probeReport;
+            });
+        } else {
+            runP = Promise.resolve(probeReport);
+        }
+        return runP.then(function (rep) {
+            var xmlLines = [];
+            try { xmlLines = audioProbeMod.readMediaConfigSnippets(null, probePathHelper); } catch (e) {}
+            var parts = [];
+            parts.push('=== ASD-20D v0.2.7 DIAGNOSTIC BUNDLE ===');
+            parts.push('at: ' + new Date().toISOString());
+            parts.push('outputMode: ' + activeOutputMode() + ' (' + (uiMgu22.OUTPUT_SHORT[activeOutputMode()] || '?') + ')');
+            parts.push('engineConnected: ' + engine.connected + ' err=' + (engine.lastError || ''));
+            parts.push('routeState: ' + route.state + ' why=' + (route.why || ''));
+            parts.push('activeSources: ' + (route.lastActiveOther || ''));
+            parts.push('soundOn: ' + soundOn + ' pingCh: ' + pingCh + '/' + maxPingCh() + ' vol: ' + numSetting(settings, 'volume', 55));
+            parts.push('engineStats: ' + (lastEngine ? JSON.stringify(lastEngine) : 'null'));
+            parts.push('');
+            parts.push('=== ENGINE LOG (/run/asd20d-engine.log) ===');
+            parts.push(getFullEngineLog() || '(empty)');
+            parts.push('');
+            parts.push('=== AVB DEEP DIAGNOSTICS (/run/asd20d-avb-diag.txt) ===');
+            parts.push(getAvbDiagText() || '(empty)');
+            parts.push('');
+            parts.push('=== MEDIACONFIG XML SNIPPETS ===');
+            parts.push(xmlLines.length ? xmlLines.join('\n') : '(none)');
+            parts.push('');
+            parts.push('=== AUDIO BUS PROBE JSON ===');
+            parts.push(rep ? JSON.stringify(rep, null, 2) : '{}');
+            return parts.join('\n') + '\n';
+        });
+    }
+
+    var wifiServer = d.wifiServer || new wifiLogMod.WifiLogServer({
+        port: (d.wifiOpts && typeof d.wifiOpts.port === 'number') ? d.wifiOpts.port : wifiLogMod.DEFAULT_PORT,
+        host: (d.wifiOpts && d.wifiOpts.host) ? d.wifiOpts.host : '0.0.0.0',
+        getBundle: buildBundleText,
+        getEngineLog: getFullEngineLog,
+        getAvbDiag: getAvbDiagText,
+        getProbeJson: getProbeJsonText,
+        log: log
+    });
 
     function currentPreset() {
         var idx = numSetting(settings, 'preset', 0);
@@ -336,7 +425,11 @@ function createController(ctx, deps) {
             engineError: engine.lastError,
             engineLogLast: engineLogLast,
             pingCh: pingCh,
+            pingMaxCh: maxPingCh(),
             pingLabel: PING_LABELS[pingCh] || '',
+            wifiActive: !!wifiServer.listening,
+            wifiUrl: wifiServer.listening ? wifiServer.url() : '',
+            wifiError: wifiServer.error || '',
             routeState: route.state,
             routeWhy: route.why,
             activeSources: route.lastActiveOther,
@@ -406,16 +499,21 @@ function createController(ctx, deps) {
             if (route.state === 'refused') route.state = 'idle';
             pingCh = 1;
             pushTelemetry(0, 0);
+            var limitCh = maxPingCh();
             pingTimer = setInterval(function () {
-                if (pingCh >= 6) {
+                if (pingCh >= limitCh) {
                     stopPing();
                 } else {
                     pingCh += 1;
                 }
                 pushTelemetry(0, 0);
                 render();
-            }, 1000);
+            }, PING_STEP_MS);
             return render();
+        },
+        toggleWifiLog: function () {
+            var p = wifiServer.listening ? wifiServer.stop() : wifiServer.start();
+            return Promise.resolve(p).then(function () { return render(); });
         },
         cycleOutput: function () {
             settings.set('output_mode', (activeOutputMode() + 1) % 5);
@@ -735,7 +833,8 @@ function createController(ctx, deps) {
         demoUntil = 0;
         engine.send(buildAsk(0, 0.05, 0, 0, 0));
         engine.close();
-        return route.disconnect();
+        var stopWifi = wifiServer && wifiServer.stop ? wifiServer.stop() : Promise.resolve();
+        return Promise.resolve(stopWifi).then(function () { return route.disconnect(); });
     }
 
     return {
@@ -751,6 +850,7 @@ function createController(ctx, deps) {
                 page: page,
                 soundOn: soundOn,
                 pingCh: pingCh,
+                wifiActive: !!wifiServer.listening,
                 callActive: callActive,
                 parkingMute: parkingMute,
                 lastRpm: lastRpm,

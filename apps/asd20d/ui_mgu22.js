@@ -1,6 +1,6 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// MGU22 (iDrive 8) 60 fps GPU + software fallback UI for ASD-20D v0.2.6.
+// MGU22 (iDrive 8) 60 fps GPU + software fallback UI for ASD-20D v0.2.7.
 // Built directly on the OEM visual system from santtiaga/25-IHKA
 // (mgu22_theme.js, mgu22_assets.js, scale_geometry.js).
 // Strict Node 8 / ES2017 compatible.
@@ -383,7 +383,7 @@ function renderDebugTab(cv, t, vm, actions) {
     var width = p.w - p.padX * 2;
     var eng = vm.engine;
 
-    MGU22.drawSectionLabel(cv, t, innerX, 128, 'ASD-20D v0.2.6 ENGINE & AUDIO MANAGER DIAGNOSTICS');
+    MGU22.drawSectionLabel(cv, t, innerX, 128, 'ASD-20D v0.2.7 ENGINE & AUDIO MANAGER DIAGNOSTICS');
     var logSummary = vm.engineLogLast
         ? truncText(vm.engineLogLast, 62)
         : ('mix blocks: ' + (eng ? eng.mixedBlocks : 0));
@@ -391,7 +391,7 @@ function renderDebugTab(cv, t, vm, actions) {
         ['Engine socket', vm.engineConnected ? 'connected' : ('offline ' + (vm.engineError || '')), vm.engineConnected],
         ['Backend & RT', (OUTPUT_SHORT[vm.outputMode] || OUTPUT_SHORT[0]) + ' | SCHED_RR: ' + (eng && eng.realtime ? 'yes' : 'no'), !!(eng && eng.realtime)],
         ['DSP block cost', (eng ? eng.maxBlockUs : 0) + ' us / 5333 us budget | underruns: ' + (eng ? eng.underruns : 0), true],
-        ['Engine log', logSummary, !!(vm.engineLogLast && /opened|ready|dropped root/i.test(vm.engineLogLast))],
+        ['Engine log', logSummary, !!(vm.engineLogLast && /opened|ready|dropped root|avb diag/i.test(vm.engineLogLast))],
         ['AM route state', vm.routeState + (vm.routeWhy ? ' (' + vm.routeWhy + ')' : ''), vm.routeState === 'joined'],
         ['Active AM sources', vm.activeSources || 'unknown', false],
         ['Mute gate', vm.muteReason || 'clear (ready)', !vm.muteReason]
@@ -404,11 +404,16 @@ function renderDebugTab(cv, t, vm, actions) {
 
     var tileScale = 1.32;
     var tileW = Math.round(162 * tileScale);
-    var tileGap = 32;
+    var tileGap = 28;
     var tileY = 372;
-    var startX = p.x + Math.round((p.w - (3 * tileW + 2 * tileGap)) / 2);
-    var pingActive = vm.pingCh >= 1 && vm.pingCh <= 6;
-    var pingTitle = pingActive ? ('PING: ' + (vm.pingLabel || ('CH' + vm.pingCh))) : '5.1 PING';
+    var startX = p.x + Math.round((p.w - (4 * tileW + 3 * tileGap)) / 2);
+    var maxCh = vm.pingMaxCh || (vm.outputMode === 2 ? 8 : 6);
+    var pingActive = vm.pingCh >= 1 && vm.pingCh <= maxCh;
+    var pingTitle = pingActive ? ('PING ' + vm.pingCh + '/' + maxCh) : 'CH PING';
+    var pingSub = pingActive ? ((vm.pingLabel || ('CH' + vm.pingCh)) + ' · 3s') : ('CH1..' + maxCh + ' · 3s');
+    var wifiActive = !!vm.wifiActive;
+    var wifiTitle = wifiActive ? 'WIFI ON' : 'WIFI LOG';
+    var wifiSub = wifiActive ? ':18895' : 'EXPORT';
 
     MGU22.drawClimateChromeTile(cv, t, startX + 0 * (tileW + tileGap), tileY,
         'sync', 'REFRESH AM', '', false, t.accent,
@@ -417,10 +422,19 @@ function renderDebugTab(cv, t, vm, actions) {
         'list_devices', 'AUDIO PROBE', '', false, t.ok,
         { scale: tileScale, key: 'btn_open_probe', onClick: actions.openAndRunProbe });
     MGU22.drawClimateChromeTile(cv, t, startX + 2 * (tileW + tileGap), tileY,
-        'fan_filled', pingTitle, pingActive ? 'ACTIVE' : 'FL..RR', pingActive, t.warn,
+        'fan_filled', pingTitle, pingSub, pingActive, t.warn,
         { scale: tileScale, key: 'btn_ping', onClick: actions.runChannelPing });
+    MGU22.drawClimateChromeTile(cv, t, startX + 3 * (tileW + tileGap), tileY,
+        'list_devices', wifiTitle, wifiSub, wifiActive, wifiActive ? t.ok : t.accent,
+        { scale: tileScale, key: 'btn_wifi_log', onClick: actions.toggleWifiLog });
 
-    MGU22.drawFooterNotice(cv, t, 'Optional: HSFZ/DoIP (169.254.x.x:6801) noted in docs/RESEARCH.md for future direct ECU polling', 'info');
+    if (vm.wifiError) {
+        MGU22.drawFooterNotice(cv, t, 'Wi-Fi Log error: ' + truncText(vm.wifiError, 72), 'error');
+    } else if (wifiActive && vm.wifiUrl) {
+        MGU22.drawFooterNotice(cv, t, 'Wi-Fi Log ON: ' + vm.wifiUrl + '  (open on phone via BMW Wi-Fi)', 'warning');
+    } else {
+        MGU22.drawFooterNotice(cv, t, 'Tap WIFI LOG to download full engine + AVB logs over BMW Wi-Fi (:18895)', 'info');
+    }
 }
 
 function renderProbeTab(cv, t, vm, actions) {

@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-#define ASD20D_VERSION "0.2.6"
+#define ASD20D_VERSION "0.2.7"
 #define ASD20D_SOCKET_PATH "/run/asd20d/engine.sock"
 #define ASD20D_CARPLAY_MIX_SOCK "/run/mgu-equalizer-dsp/mix.sock"
 
@@ -101,7 +101,7 @@ typedef struct AsdAsk {
     uint8_t  turbo_right_pct;  /* 44: 0..150 right tweeter turbo/intake level */
     uint8_t  dt_pedal_ms;      /* 45: 5..250 ms since prev pedal sample (0=not fresh) */
     uint8_t  flags2;           /* 46: ASD_FLAG2_* bitmask */
-    uint8_t  ping_ch;          /* 47: 0=DSP, 1=FL, 2=FR, 3=FC, 4=LFE, 5=RL, 6=RR */
+    uint8_t  ping_ch;          /* 47: 0=DSP, 1..8=isolated raw channel ping CH1..CH8 */
 } AsdAsk;
 
 typedef struct AsdSay {

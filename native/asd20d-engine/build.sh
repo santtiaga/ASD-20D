@@ -116,7 +116,8 @@ fi
 
 cp systemd/asd20d-engine.service "$OUT/asd20d-engine.service"
 cp systemd/asd20d-engine-postinstall.sh "$OUT/asd20d-engine-postinstall.sh"
-chmod 0755 "$OUT/asd20d-engine-postinstall.sh"
+cp systemd/asd20d-fw.sh "$OUT/asd20d-fw.sh"
+chmod 0755 "$OUT/asd20d-engine-postinstall.sh" "$OUT/asd20d-fw.sh"
 cp "$ROOT/LICENSE" "$OUT/LICENSE"
-sha256sum src/protocol.h src/asd20d_dsp.h src/asd20d_dsp.c src/carplay_client.h src/carplay_client.c src/service.c src/glibc217.S src/symver.h systemd/asd20d-engine.service systemd/asd20d-engine-postinstall.sh > "$OUT/SOURCE_SHA256"
+sha256sum src/protocol.h src/asd20d_dsp.h src/asd20d_dsp.c src/carplay_client.h src/carplay_client.c src/service.c src/glibc217.S src/symver.h systemd/asd20d-engine.service systemd/asd20d-engine-postinstall.sh systemd/asd20d-fw.sh > "$OUT/SOURCE_SHA256"
 echo "Built $OUT/asd20d-engine ($(wc -c < "$OUT/asd20d-engine") bytes)"

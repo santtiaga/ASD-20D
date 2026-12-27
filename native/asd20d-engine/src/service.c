@@ -280,7 +280,7 @@ static void log_pcm_err(const char *stage, const char *dev, unsigned ch, unsigne
 
 static void *opener_thread(void *arg) {
     uint8_t target_mode = (uint8_t)(uintptr_t)arg;
-    PcmCandidate cands[10];
+    PcmCandidate cands[12];
     int nc = 0;
 
     if (target_mode == ASD_OUT_SMARTX_51) {
@@ -292,11 +292,14 @@ static void *opener_thread(void *arg) {
         cands[nc++] = (PcmCandidate){ DEFAULT_51_PCM, DEFAULT_STEREO_LOCK, 2u, ASD20D_INTERNAL_RATE };
     } else if (target_mode == ASD_OUT_AVB_GW5_51) {
         const char *lk = "/run/smartx/smartx_MGU_GW_5_SINK_CF_48_MULTICHANNEL_p.lock";
+        const char *lk2 = "/run/smartx/smartx_MGU_GW_2_SINK_CF_48_MULTICHANNEL_p.lock";
         cands[nc++] = (PcmCandidate){ "avb:MGU_GW_5_SINK_CF_48_MULTICHANNEL", lk, 6u, ASD20D_INTERNAL_RATE };
         cands[nc++] = (PcmCandidate){ "plug:avb:MGU_GW_5_SINK_CF_48_MULTICHANNEL", lk, 6u, ASD20D_INTERNAL_RATE };
         cands[nc++] = (PcmCandidate){ "smartx:MGU_GW_5_SINK_CF_48_MULTICHANNEL", lk, 6u, ASD20D_INTERNAL_RATE };
         cands[nc++] = (PcmCandidate){ DEFAULT_AVB_GW5_PCM, lk, 6u, ASD20D_INTERNAL_RATE };
-        cands[nc++] = (PcmCandidate){ "smartx:MGU_GW_5_SINK_CF_48_STEREO", lk, 2u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ "avb:MGU_GW_2_SINK_CF_48_MULTICHANNEL", lk2, 6u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ "smartx:MGU_GW_2_SINK_CF_48_MULTICHANNEL", lk2, 6u, ASD20D_INTERNAL_RATE };
+        cands[nc++] = (PcmCandidate){ "avb:MGU_GW_5_SINK_CF_48_STEREO", lk, 2u, ASD20D_INTERNAL_RATE };
         cands[nc++] = (PcmCandidate){ "plug:smartx:MGU_GW_5_SINK_CF_48_STEREO", lk, 2u, ASD20D_INTERNAL_RATE };
     } else if (target_mode == ASD_OUT_SMARTX_NAVI) {
         const char *lk = "/run/smartx/smartx_Nuance_Navi_physical_Source_CF_24_MONO_p.lock";
@@ -388,54 +391,66 @@ static int16_t f_to_s16_local(float v) {
     return (int16_t)(v * 32767.0f);
 }
 
-/* Generates pulsed channel-ID tone (70 Hz for LFE ch 4, 440 Hz otherwise).
- * ping_ch: 1=FL, 2=FR, 3=FC, 4=LFE, 5=RL, 6=RR. */
+/* Generates isolated 3-pulse dual-harmonic channel-ID signal (85 Hz + 440 Hz)
+ * per 3.0 s slot with ZERO mirroring so every physical speaker slot can be
+ * identified on BMW G31 SA688 HK. ping_ch: 1..8 (0-based index ping_ch - 1). */
 static void render_ping_block(int16_t *out, uint32_t frames, unsigned channels, unsigned rate,
-                              uint8_t ping_ch, float vol, double *phase, double *clock_s) {
+                              uint8_t ping_ch, float vol, double *phase, double *sub_phase,
+                              double *clock_s) {
     memset(out, 0, (size_t)frames * (size_t)channels * sizeof(int16_t));
-    if (ping_ch < 1u || ping_ch > 6u || channels == 0u || rate == 0u) return;
+    if (ping_ch < 1u || ping_ch > 8u || channels == 0u || rate == 0u) return;
 
-    const float freq = (ping_ch == 4u) ? 70.0f : 440.0f;
     const float two_pi = 6.283185307179586f;
-    const double dphase = (double)two_pi * (double)freq / (double)rate;
-    const double dt = 1.0 / (double)rate;
-    const float amp = asd_clamp(0.35f * vol, 0.05f, 0.45f);
-    const unsigned ch_idx = (unsigned)(ping_ch - 1u);
+    const double dphase = (double)two_pi * 440.0 / (double)rate;
+    const double dsub   = (double)two_pi * 85.0  / (double)rate;
+    const double dt     = 1.0 / (double)rate;
+    const float amp     = asd_clamp(0.40f * vol, 0.08f, 0.50f);
+    const unsigned idx  = (unsigned)(ping_ch - 1u);
 
     for (uint32_t i = 0; i < frames; ++i) {
-        double cyc = *clock_s;
-        while (cyc >= 0.40) cyc -= 0.40;
-        float env = (cyc < 0.25) ? 1.0f : 0.0f;
-        if (cyc < 0.01) env = (float)(cyc / 0.01);
-        else if (cyc > 0.23 && cyc < 0.25) env = (float)((0.25 - cyc) / 0.02);
+        double t = *clock_s;
+        while (t >= 3.0) t -= 3.0;
+        /* 3 distinct pulses within 3.0 s: [0.00..0.45], [0.70..1.15], [1.40..1.85], then silence */
+        float env = 0.0f;
+        double local = -1.0;
+        if (t >= 0.00 && t < 0.45) local = t - 0.00;
+        else if (t >= 0.70 && t < 1.15) local = t - 0.70;
+        else if (t >= 1.40 && t < 1.85) local = t - 1.40;
+        if (local >= 0.0) {
+            if (local < 0.010) env = (float)(local / 0.010);
+            else if (local > 0.430) env = (float)((0.450 - local) / 0.020);
+            else env = 1.0f;
+        }
 
-        float s = asd_sin((float)(*phase)) * amp * env;
+        float s = (0.55f * asd_sin((float)(*phase)) + 0.45f * asd_sin((float)(*sub_phase))) * amp * env;
+        float s_sub = asd_sin((float)(*sub_phase)) * amp * env;
         int16_t q = f_to_s16_local(s);
         int16_t qn = f_to_s16_local(-s);
+        int16_t q_sub = f_to_s16_local(s_sub);
         int16_t *fr = out + (size_t)i * (size_t)channels;
 
-        if (channels == 1u) {
-            fr[0] = q;
+        if (channels == 8u) {
+            /* Strict 1-to-1 raw 8ch slot isolation (zero mirroring!) */
+            fr[idx] = q;
+        } else if (channels == 6u) {
+            if (ping_ch <= 6u) fr[idx] = q;
         } else if (channels == 2u) {
             if (ping_ch == 1u) { fr[0] = q; }
             else if (ping_ch == 2u) { fr[1] = q; }
-            else if (ping_ch == 3u || ping_ch == 4u) { fr[0] = q; fr[1] = q; }
+            else if (ping_ch == 3u) { fr[0] = q; fr[1] = q; }
+            else if (ping_ch == 4u) { fr[0] = q_sub; fr[1] = q_sub; }
             else if (ping_ch == 5u) { fr[0] = q; fr[1] = qn; }
-            else { fr[0] = qn; fr[1] = q; }
-        } else if (channels == 6u) {
-            fr[ch_idx] = q;
-        } else if (channels == 8u) {
-            /* ch 0..1 = stereo mirror (FL/FR/FC/LFE), ch 2..7 = discrete 5.1 */
-            fr[2u + ch_idx] = q;
-            if (ping_ch == 1u) { fr[0] = q; }
-            else if (ping_ch == 2u) { fr[1] = q; }
-            else if (ping_ch == 3u || ping_ch == 4u) { fr[0] = q; fr[1] = q; }
+            else if (ping_ch == 6u) { fr[0] = qn; fr[1] = q; }
+        } else if (channels == 1u) {
+            fr[0] = q;
         }
 
         *phase += dphase;
         if (*phase >= (double)two_pi) *phase -= (double)two_pi;
+        *sub_phase += dsub;
+        if (*sub_phase >= (double)two_pi) *sub_phase -= (double)two_pi;
         *clock_s += dt;
-        if (*clock_s >= 4.0) *clock_s -= 4.0;
+        if (*clock_s >= 3.0) *clock_s -= 3.0;
     }
 }
 
@@ -464,7 +479,9 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
     if (target_fill < block_frames * 2ul) target_fill = block_frames * 2ul;
 
     double ping_phase = 0.0;
+    double ping_sub_phase = 0.0;
     double ping_clock_s = 0.0;
+    uint8_t last_ping_ch = 0u;
     int failed = 0;
     double fade_out_s = 0.0;
 
@@ -532,7 +549,19 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
 
         uint64_t t0 = now_mono_us();
         int16_t *out_ptr = out24;
-        if (a.on && a.ping_ch >= 1u && a.ping_ch <= 6u) {
+        if (a.on && a.ping_ch >= 1u && a.ping_ch <= 8u) {
+            if (a.ping_ch != last_ping_ch) {
+                ping_phase = 0.0;
+                ping_sub_phase = 0.0;
+                ping_clock_s = 0.0;
+                if (last_ping_ch == 0u) {
+                    char pm[80];
+                    snprintf(pm, sizeof(pm), "ch=%u pcm_ch=%u rate=%u",
+                             (unsigned)a.ping_ch, ch, rate);
+                    log_msg("ping start", pm);
+                }
+                last_ping_ch = a.ping_ch;
+            }
             float pvol = ((float)a.volume / 100.0f);
             if (ch == 8u) out_ptr = out48_8;
             else if (ch == 6u) out_ptr = out48_51;
@@ -540,23 +569,27 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
             else out_ptr = out24;
             render_ping_block(out_ptr, (uint32_t)block_frames, ch,
                               rate ? rate : ASD20D_OVERLAY_RATE,
-                              a.ping_ch, pvol, &ping_phase, &ping_clock_s);
+                              a.ping_ch, pvol, &ping_phase, &ping_sub_phase, &ping_clock_s);
             __atomic_store_n(&g_stat.level_pct, (uint8_t)asd_clamp(pvol * 80.0f, 10.0f, 100.0f), __ATOMIC_RELAXED);
         } else if (ch == 8u) {
+            last_ping_ch = 0u;
             asd_dsp_render_48k_combined8_s16(&dsp, out48_8, ASD20D_BLOCK_48K);
             out_ptr = out48_8;
         } else if (ch == 6u) {
+            last_ping_ch = 0u;
             asd_dsp_render_48k_51_s16(&dsp, out48_51, ASD20D_BLOCK_48K);
             out_ptr = out48_51;
         } else if (ch == 2u) {
+            last_ping_ch = 0u;
             asd_dsp_render_48k_stereo_s16(&dsp, out48s, ASD20D_BLOCK_48K);
             out_ptr = out48s;
         } else {
+            last_ping_ch = 0u;
             asd_dsp_render_24k_s16(&dsp, out24, ASD20D_BLOCK_24K);
             out_ptr = out24;
         }
         uint32_t dt_us = (uint32_t)(now_mono_us() - t0);
-        if (!(a.on && a.ping_ch >= 1u && a.ping_ch <= 6u)) {
+        if (!(a.on && a.ping_ch >= 1u && a.ping_ch <= 8u)) {
             update_meters(&dsp, dt_us);
         }
 
@@ -732,7 +765,271 @@ static int ask_is_sane(const AsdAsk *a) {
            a->spatial_rear_pct <= 150u &&
            a->rear_door_pct <= 100u &&
            a->turbo_right_pct <= 150u &&
-           a->ping_ch <= 6u;
+           a->ping_ch <= 8u;
+}
+
+/* ---------------- Read-only AVB deep diagnostics (/run/asd20d-avb-diag.txt) ---------------- */
+
+static char to_lower_ascii(char c) {
+    return (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : c;
+}
+
+static int str_contains_ci(const char *hay, const char *needle) {
+    if (!hay || !needle || !needle[0]) return 0;
+    for (const char *h = hay; *h; ++h) {
+        const char *p = h;
+        const char *q = needle;
+        while (*p && *q && to_lower_ascii(*p) == to_lower_ascii(*q)) {
+            ++p;
+            ++q;
+        }
+        if (!*q) return 1;
+    }
+    return 0;
+}
+
+static int avb_string_interesting(const char *s) {
+    static const char *const kWords[] = {
+        "avb", "smartx", "/dev/shm", "/run/", "prefix", "domain", "gw_",
+        "sink", "source", "multichannel", "combined", "channel", "rate",
+        "format", "period", "buffer", "lock", "shm", "ring", "conn", "name", "type"
+    };
+    for (size_t i = 0; i < sizeof(kWords) / sizeof(kWords[0]); ++i) {
+        if (str_contains_ci(s, kWords[i])) return 1;
+    }
+    return 0;
+}
+
+static void dump_conf_dir(FILE *fp, const char *dir_path) {
+    DIR *d = opendir(dir_path);
+    if (!d) {
+        fprintf(fp, "%s: (unavailable: %s)\n", dir_path, strerror(errno));
+        return;
+    }
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        size_t nl = strlen(ent->d_name);
+        if (nl < 6 || strcmp(ent->d_name + nl - 5, ".conf") != 0) continue;
+        char full[512];
+        int n = snprintf(full, sizeof(full), "%s/%s", dir_path, ent->d_name);
+        if (n < 0 || n >= (int)sizeof(full)) continue;
+        fprintf(fp, "--- %s ---\n", full);
+        int fd = open(full, O_RDONLY);
+        if (fd < 0) {
+            fprintf(fp, "(open err: %s)\n", strerror(errno));
+            continue;
+        }
+        char buf[4096];
+        ssize_t r = read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (r > 0) {
+            buf[r] = '\0';
+            fputs(buf, fp);
+            if (buf[r - 1] != '\n') fputc('\n', fp);
+        } else {
+            fprintf(fp, "(empty)\n");
+        }
+    }
+    closedir(d);
+}
+
+static void dump_so_strings(FILE *fp, const char *so_path) {
+    int fd = open(so_path, O_RDONLY);
+    if (fd < 0) {
+        fprintf(fp, "%s: (open err: %s)\n", so_path, strerror(errno));
+        return;
+    }
+    fprintf(fp, "--- %s ---\n", so_path);
+    static char seen[160][128];
+    int nseen = 0;
+    unsigned char chunk[4096];
+    char cur[128];
+    size_t clen = 0;
+    size_t total_read = 0;
+    const size_t max_file = 524288u;
+
+    while (total_read < max_file && nseen < 160) {
+        ssize_t r = read(fd, chunk, sizeof(chunk));
+        if (r <= 0) break;
+        total_read += (size_t)r;
+        for (ssize_t i = 0; i < r && nseen < 160; ++i) {
+            unsigned char b = chunk[i];
+            if (b >= 32u && b <= 126u) {
+                if (clen < 120u) cur[clen++] = (char)b;
+            } else {
+                if (clen >= 4u && clen <= 120u) {
+                    cur[clen] = '\0';
+                    if (avb_string_interesting(cur)) {
+                        int dup = 0;
+                        for (int j = 0; j < nseen; ++j) {
+                            if (strcmp(seen[j], cur) == 0) { dup = 1; break; }
+                        }
+                        if (!dup) {
+                            snprintf(seen[nseen], sizeof(seen[nseen]), "%s", cur);
+                            fprintf(fp, "%s\n", seen[nseen]);
+                            nseen++;
+                        }
+                    }
+                }
+                clen = 0;
+            }
+        }
+    }
+    close(fd);
+    fprintf(fp, "(%d unique matching strings, scanned %lu bytes)\n",
+            nseen, (unsigned long)total_read);
+}
+
+static void dump_shm_header(FILE *fp, const char *path, size_t max_bytes) {
+    struct stat st;
+    if (syscall(SYS_stat, path, &st) != 0) {
+        fprintf(fp, "  %s: absent (%s)\n", path, strerror(errno));
+        return;
+    }
+    fprintf(fp, "  %s: uid=%lu gid=%lu mode=0%o size=%lu\n",
+            path, (unsigned long)st.st_uid, (unsigned long)st.st_gid,
+            (unsigned)(st.st_mode & 0777u), (unsigned long)st.st_size);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        fprintf(fp, "    (open err: %s)\n", strerror(errno));
+        return;
+    }
+    unsigned char buf[128];
+    if (max_bytes > sizeof(buf)) max_bytes = sizeof(buf);
+    ssize_t r = read(fd, buf, max_bytes);
+    close(fd);
+    if (r <= 0) {
+        fprintf(fp, "    (read err/empty: %s)\n", r < 0 ? strerror(errno) : "0 bytes");
+        return;
+    }
+    for (ssize_t off = 0; off < r; off += 16) {
+        fprintf(fp, "    %04x: ", (unsigned)off);
+        for (ssize_t j = 0; j < 16; ++j) {
+            if (off + j < r) fprintf(fp, "%02x ", (unsigned)buf[off + j]);
+            else fputs("   ", fp);
+        }
+        fputc(' ', fp);
+        for (ssize_t j = 0; j < 16 && off + j < r; ++j) {
+            unsigned char b = buf[off + j];
+            fputc((b >= 32u && b <= 126u) ? (int)b : '.', fp);
+        }
+        fputc('\n', fp);
+    }
+}
+
+static void dump_daemon_cmdlines(FILE *fp) {
+    static const char *const kDaemons[] = {
+        "avb_streamhandl", "AudioManager", "AlsaRoutingAdap",
+        "AVBSourceSinkC", "mediaddpserver", "mediaengine", "asd20d-engine"
+    };
+    DIR *d = opendir("/proc");
+    if (!d) {
+        fprintf(fp, "(/proc unavailable: %s)\n", strerror(errno));
+        return;
+    }
+    struct dirent *ent;
+    int scanned = 0;
+    while ((ent = readdir(d)) != NULL && scanned < 2000) {
+        if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
+        scanned++;
+        char cpath[300];
+        snprintf(cpath, sizeof(cpath), "/proc/%s/comm", ent->d_name);
+        int cfd = open(cpath, O_RDONLY);
+        if (cfd < 0) continue;
+        char comm[64];
+        ssize_t cr = read(cfd, comm, sizeof(comm) - 1);
+        close(cfd);
+        if (cr <= 0) continue;
+        comm[cr] = '\0';
+        while (cr > 0 && (comm[cr - 1] == '\n' || comm[cr - 1] == '\r')) comm[--cr] = '\0';
+        int match = 0;
+        for (size_t i = 0; i < sizeof(kDaemons) / sizeof(kDaemons[0]); ++i) {
+            if (str_contains_ci(comm, kDaemons[i])) { match = 1; break; }
+        }
+        if (!match) continue;
+        char lpath[300];
+        snprintf(lpath, sizeof(lpath), "/proc/%s/cmdline", ent->d_name);
+        int lfd = open(lpath, O_RDONLY);
+        char cmdline[512];
+        ssize_t lr = 0;
+        if (lfd >= 0) {
+            lr = read(lfd, cmdline, sizeof(cmdline) - 1);
+            close(lfd);
+        }
+        if (lr > 0) {
+            for (ssize_t k = 0; k < lr - 1; ++k) {
+                if (cmdline[k] == '\0') cmdline[k] = ' ';
+            }
+            cmdline[lr] = '\0';
+        } else {
+            snprintf(cmdline, sizeof(cmdline), "%s", comm);
+        }
+        fprintf(fp, "pid=%s comm=%s cmd=%s\n", ent->d_name, comm, cmdline);
+    }
+    closedir(d);
+}
+
+static void dump_avb_diagnostics(int fd) {
+    if (fd < 0) return;
+    FILE *fp = fdopen(fd, "w");
+    if (!fp) { close(fd); return; }
+
+    fprintf(fp, "ASD-20D v%s AVB DEEP DIAGNOSTICS (READ-ONLY)\n", ASD20D_VERSION);
+    fprintf(fp, "uid=%lu gid=%lu\n\n", (unsigned long)geteuid(), (unsigned long)getegid());
+
+    fprintf(fp, "=== ALSA PLUGINS (/usr/lib/alsa-lib) ===\n");
+    DIR *pd = opendir("/usr/lib/alsa-lib");
+    char avb_sos[8][300];
+    int navb_sos = 0;
+    if (!pd) {
+        fprintf(fp, "(/usr/lib/alsa-lib unavailable: %s)\n", strerror(errno));
+    } else {
+        struct dirent *ent;
+        while ((ent = readdir(pd)) != NULL) {
+            if (ent->d_name[0] == '.') continue;
+            fprintf(fp, "%s\n", ent->d_name);
+            if (navb_sos < 8 && str_contains_ci(ent->d_name, "avb") && str_contains_ci(ent->d_name, ".so")) {
+                snprintf(avb_sos[navb_sos++], sizeof(avb_sos[0]), "/usr/lib/alsa-lib/%s", ent->d_name);
+            }
+        }
+        closedir(pd);
+    }
+
+    fprintf(fp, "\n=== ALSA CONF FILES ===\n");
+    dump_conf_dir(fp, "/usr/share/alsa/alsa.conf.d");
+    dump_conf_dir(fp, "/etc/alsa/conf.d");
+
+    fprintf(fp, "\n=== SMARTX / AVB PLUGIN STRINGS ===\n");
+    dump_so_strings(fp, "/usr/lib/alsa-lib/libasound_module_pcm_smartx.so");
+    for (int i = 0; i < navb_sos; ++i) {
+        dump_so_strings(fp, avb_sos[i]);
+    }
+
+    fprintf(fp, "\n=== SHM CONNECTION & RINGBUFFER HEADERS (READ-ONLY) ===\n");
+    static const char *const kEps[] = {
+        "avb_MGU_GW_1_SINK_CF_48_MULTICHANNEL_p",
+        "avb_MGU_GW_2_SINK_CF_48_MULTICHANNEL_p",
+        "avb_MGU_GW_5_SINK_CF_48_MULTICHANNEL_p",
+        "avb_MGU_GW_1_SINK_CF_48_STEREO_p",
+        "avb_MGU_GW_2_SINK_CF_48_STEREO_p",
+        "avb_MGU_GW_5_SINK_CF_48_STEREO_p",
+        "smartx_MediaSink_AudioOut_Front_CF_48_COMBINED_STEREO_MULTICHANNEL_p",
+        "smartx_Media_Overlay_Converter_Source_CF_24_MONO_p"
+    };
+    for (size_t i = 0; i < sizeof(kEps) / sizeof(kEps[0]); ++i) {
+        char pconn[256];
+        char pring[256];
+        fprintf(fp, "[%s]\n", kEps[i]);
+        snprintf(pconn, sizeof(pconn), "/dev/shm/%s_connection", kEps[i]);
+        snprintf(pring, sizeof(pring), "/dev/shm/%s_ringbuffer", kEps[i]);
+        dump_shm_header(fp, pconn, 96u);
+        dump_shm_header(fp, pring, 64u);
+    }
+
+    fprintf(fp, "\n=== AUDIO DAEMON CMDLINES ===\n");
+    dump_daemon_cmdlines(fp);
+    fflush(fp);
+    fclose(fp);
 }
 
 /* ---------------- Offline CLI Modes (--wav, --wav51, --raw, --bench, --probe-smartx) ---------------- */
@@ -1059,6 +1356,7 @@ static int mode_bench(void) {
 int main(int argc, char **argv) {
     const char *sock_path = ASD20D_SOCKET_PATH;
     const char *log_path = NULL;
+    const char *avb_diag_path = NULL;
     const char *user = "nobody";
     const char *group = "tm_oap_app";
     int no_drop_root = 0;
@@ -1079,6 +1377,7 @@ int main(int argc, char **argv) {
         } else if (i + 1 < argc) {
             if (strcmp(argv[i], "--socket") == 0) sock_path = argv[++i];
             else if (strcmp(argv[i], "--log") == 0) log_path = argv[++i];
+            else if (strcmp(argv[i], "--avb-diag") == 0) avb_diag_path = argv[++i];
             else if (strcmp(argv[i], "--pcm") == 0) g_overlay_pcm = argv[++i];
             else if (strcmp(argv[i], "--lock") == 0) g_overlay_lock = argv[++i];
             else if (strcmp(argv[i], "--stereo-pcm") == 0) g_stereo_pcm = argv[++i];
@@ -1091,6 +1390,7 @@ int main(int argc, char **argv) {
 
     signal(SIGPIPE, SIG_IGN);
     if (log_path) setup_log_file(log_path);
+    if (!avb_diag_path && log_path) avb_diag_path = "/run/asd20d-avb-diag.txt";
 
     int ls = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (ls < 0) enter_idle(-1, NULL, strerror(errno));
@@ -1128,13 +1428,27 @@ int main(int argc, char **argv) {
         log_msg("chmod socket", strerror(errno));
     }
 
+    int avb_fd = -1;
+    if (avb_diag_path && avb_diag_path[0]) {
+        avb_fd = open(avb_diag_path, O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0644);
+        if (avb_fd >= 0) (void)chmod(avb_diag_path, 0644);
+        else log_msg("open avb diag failed", strerror(errno));
+    }
+
     if (geteuid() == 0) {
         (void)setpriority(PRIO_PROCESS, 0, -10);
     }
     if (!no_drop_root && !drop_root_permanently(user)) {
+        if (avb_fd >= 0) close(avb_fd);
         enter_idle(ls, sock_path, "privilege drop failed");
     }
     umask(0007);
+
+    if (avb_fd >= 0) {
+        dump_avb_diagnostics(avb_fd);
+        avb_fd = -1;
+        log_msg("avb diag written", avb_diag_path);
+    }
 
     int have_alsa = load_alsa();
     if (!have_alsa) log_msg("ALSA unavailable", "only carplay_mix fallback will work");
@@ -1153,7 +1467,9 @@ int main(int argc, char **argv) {
     asd_cp_init(&cp_client, g_carplay_sock);
     double next_cp_block_s = 0.0;
     double cp_ping_phase = 0.0;
+    double cp_ping_sub_phase = 0.0;
     double cp_ping_clock_s = 0.0;
+    uint8_t cp_last_ping_ch = 0u;
     int16_t cp_stereo[ASD20D_BLOCK_48K * 2u];
 
     log_msg("ready", ASD20D_VERSION);
@@ -1374,11 +1690,19 @@ int main(int argc, char **argv) {
                     apply_ask_to_dsp(&cp_dsp, &cp_ask_shadow, cp_flags_pending);
                     cp_flags_pending = 0;
                     uint64_t t0 = now_mono_us();
-                    if (cp_ask_shadow.on && cp_ask_shadow.ping_ch >= 1u && cp_ask_shadow.ping_ch <= 6u) {
+                    if (cp_ask_shadow.on && cp_ask_shadow.ping_ch >= 1u && cp_ask_shadow.ping_ch <= 8u) {
+                        if (cp_ask_shadow.ping_ch != cp_last_ping_ch) {
+                            cp_ping_phase = 0.0;
+                            cp_ping_sub_phase = 0.0;
+                            cp_ping_clock_s = 0.0;
+                            cp_last_ping_ch = cp_ask_shadow.ping_ch;
+                        }
                         float pvol = (float)cp_ask_shadow.volume / 100.0f;
                         render_ping_block(cp_stereo, ASD20D_BLOCK_48K, 2u, ASD20D_INTERNAL_RATE,
-                                          cp_ask_shadow.ping_ch, pvol, &cp_ping_phase, &cp_ping_clock_s);
+                                          cp_ask_shadow.ping_ch, pvol, &cp_ping_phase,
+                                          &cp_ping_sub_phase, &cp_ping_clock_s);
                     } else {
+                        cp_last_ping_ch = 0u;
                         asd_dsp_render_48k_stereo_s16(&cp_dsp, cp_stereo, ASD20D_BLOCK_48K);
                     }
                     uint32_t dt_us = (uint32_t)(now_mono_us() - t0);
@@ -1387,7 +1711,7 @@ int main(int argc, char **argv) {
                         break;
                     }
                     g_stat.mixed_blocks = cp_client.sent_blocks;
-                    if (!(cp_ask_shadow.on && cp_ask_shadow.ping_ch >= 1u && cp_ask_shadow.ping_ch <= 6u)) {
+                    if (!(cp_ask_shadow.on && cp_ask_shadow.ping_ch >= 1u && cp_ask_shadow.ping_ch <= 8u)) {
                         update_meters(&cp_dsp, dt_us);
                     }
                     next_cp_block_s += (double)ASD20D_BLOCK_48K / (double)ASD20D_INTERNAL_RATE;

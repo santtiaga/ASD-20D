@@ -13,6 +13,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -23,6 +24,7 @@ const client = require(path.join(APP_DIR, 'client.js'));
 const bus = require(path.join(APP_DIR, 'signals_bus.js'));
 const { OverlayRoute, OVERLAY_SOURCE_ID, MEDIA_51_SOURCE_ID, STEREO_SOURCE_ID, FRONT_SINK_ID, MAIN_SINK_ID, isPromptSourceName } = require(path.join(APP_DIR, 'route.js'));
 const audioProbe = require(path.join(APP_DIR, 'audio_probe.js'));
+const wifiLog = require(path.join(APP_DIR, 'wifi_log.js'));
 const { createController } = require(path.join(APP_DIR, 'main.js'));
 const uiMgu22 = require(path.join(APP_DIR, 'ui_mgu22.js'));
 const { Recorder } = require(path.join(ROOT, 'kit', 'runtime', 'record.js'));
@@ -44,7 +46,7 @@ function makeMockSignals(handlers) {
     };
 }
 
-test('client.js v0.2.6 packAsk and parseSay 48B/32B framing + pingCh', () => {
+test('client.js v0.2.7 packAsk and parseSay 48B/32B framing + pingCh 1..8', () => {
     const buf = client.packAsk({
         rpm: 3150, torqueNm: 380, maxTorqueNm: 400, speedKmh: 92, dtS: 0.05,
         on: true, fresh: client.FRESH_TORQUE, preset: 2, outputMode: 3, volume: 75,
@@ -68,7 +70,9 @@ test('client.js v0.2.6 packAsk and parseSay 48B/32B framing + pingCh', () => {
     assert.equal(buf.readUInt8(44), 95);
     assert.equal(buf.readUInt8(45), 25);
     assert.equal(buf.readUInt8(46), 1 | 2 | 4 | 8);
-    assert.equal(buf.readUInt8(47), 4); // LFE pingCh
+    assert.equal(buf.readUInt8(47), 4); // CH4 pingCh
+    const buf8 = client.packAsk({ on: true, outputMode: 2, pingCh: 8 });
+    assert.equal(buf8.readUInt8(47), 8);
 
     const sayBuf = Buffer.alloc(client.SAY_SIZE);
     sayBuf.writeUInt32LE(client.SAY_MAGIC, 0);
@@ -339,7 +343,7 @@ test('main.js controller sticky-zero FES guard, drive mode theme, mute, and acti
         };
         ctrl = createController(
             { ui: { onClick() {}, image() { return Promise.resolve(); } }, settings, log: { info() {}, warn() {} }, signals, dataDir: tmpData, canvas: () => new Recorder(1600, 520) },
-            { engine: fakeEngine, route: fakeRoute, probeOpts: { root: tmpRoot } }
+            { engine: fakeEngine, route: fakeRoute, probeOpts: { root: tmpRoot }, wifiOpts: { port: 0, host: '127.0.0.1' } }
         );
         await ctrl.start();
 
@@ -387,6 +391,13 @@ test('main.js controller sticky-zero FES guard, drive mode theme, mute, and acti
         assert.equal(pingAsk.pingCh, 1);
         ctrl.actions.runChannelPing();
         assert.equal(ctrl.getState().pingCh, 0);
+
+        // Wi-Fi log export starts/stops cleanly and exposes URL in ViewModel
+        await ctrl.actions.toggleWifiLog();
+        assert.equal(ctrl.getState().wifiActive, true);
+        assert.ok(/^http:\/\/.+:\d+$/.test(ctrl.buildViewModel().wifiUrl));
+        await ctrl.actions.toggleWifiLog();
+        assert.equal(ctrl.getState().wifiActive, false);
     } finally {
         if (ctrl) await ctrl.stop();
         fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -447,13 +458,21 @@ test('ui_mgu22.js renders all 5 tabs on both GPU Recorder (OP.GLYPHS, zero M.IMA
         setPage: noop, toggleSound: noop, cyclePreset: noop, runDemo: noop, runChannelPing: noop, cycleOutput: noop,
         toggleVolEdit: noop, exitVolEdit: noop, stepVolume: noop, stepHump: noop, stepHigh: noop,
         stepRearDoor: noop, stepTurbo: noop, toggleLogic7: noop, toggleAutoMode: noop,
-        cycleBloom: noop, cycleCut: noop, refreshRoute: noop, resetDefaults: noop,
+        cycleBloom: noop, cycleCut: noop, refreshRoute: noop, resetDefaults: noop, toggleWifiLog: noop,
         runAudioProbe: noop, openAndRunProbe: noop, prevProbePage: noop, nextProbePage: noop, nextProbeSection: noop
     };
     assert.equal(uiMgu22.OUTPUT_SHORT.length, 5);
 
     for (let page = 0; page < 5; page++) {
-        const vm = Object.assign({}, baseVm, { page, engineLogLast: 'asd20d-engine: PCM opened ch=8 rate=48000', pingCh: page === 3 ? 4 : 0, pingLabel: 'LFE' });
+        const vm = Object.assign({}, baseVm, {
+            page,
+            engineLogLast: 'asd20d-engine: PCM opened ch=8 rate=48000',
+            pingCh: page === 3 ? 4 : 0,
+            pingMaxCh: 8,
+            pingLabel: 'CH4 (3)',
+            wifiActive: page === 3,
+            wifiUrl: page === 3 ? 'http://172.16.222.97:18895' : ''
+        });
         // GPU Recorder path
         const rec = new Recorder(1600, 520);
         uiMgu22.render(rec, null, vm, actions);
@@ -498,15 +517,61 @@ test('ui_mgu22.js renders all 5 tabs on both GPU Recorder (OP.GLYPHS, zero M.IMA
     }
 });
 
-test('mgu-repo.json v0.2.6 schema: 1 integrity, on-car oap-sdk build, and renderd tools', () => {
+test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json and rejects POST', async () => {
+    const srv = new wifiLog.WifiLogServer({
+        port: 0,
+        host: '127.0.0.1',
+        getEngineLog: () => 'asd20d-engine: ready: 0.2.7\n',
+        getAvbDiag: () => '=== ALSA PLUGINS ===\nlibasound_module_pcm_smartx.so\n',
+        getProbeJson: () => '{"ok":true}',
+        getBundle: (fresh) => Promise.resolve('BUNDLE fresh=' + fresh + ' READY AVB PROBE')
+    });
+    const req = (method, p) => new Promise((resolve, reject) => {
+        const r = http.request({ hostname: '127.0.0.1', port: srv.actualPort, method, path: p }, (res) => {
+            let body = '';
+            res.setEncoding('utf8');
+            res.on('data', (c) => { body += c; });
+            res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+        });
+        r.on('error', reject);
+        r.end();
+    });
+    try {
+        const port = await srv.start();
+        assert.ok(port > 0);
+        const home = await req('GET', '/');
+        assert.equal(home.status, 200);
+        assert.ok(home.body.includes('ASD-20D Diagnostics'));
+        assert.ok(home.body.includes('asd20d-diag.txt'));
+        const bdl = await req('GET', '/bundle.txt?fresh=1');
+        assert.equal(bdl.status, 200);
+        assert.ok(String(bdl.headers['content-disposition'] || '').includes('asd20d-diag.txt'));
+        assert.ok(bdl.body.includes('fresh=true'));
+        const elog = await req('GET', '/engine.log');
+        assert.equal(elog.status, 200);
+        assert.ok(elog.body.includes('ready: 0.2.7'));
+        const avb = await req('GET', '/avb.txt');
+        assert.equal(avb.status, 200);
+        assert.ok(avb.body.includes('ALSA PLUGINS'));
+        const pr = await req('GET', '/probe.json');
+        assert.equal(pr.status, 200);
+        assert.equal(pr.body, '{"ok":true}');
+        const bad = await req('POST', '/');
+        assert.equal(bad.status, 405);
+    } finally {
+        await srv.stop();
+    }
+});
+
+test('mgu-repo.json v0.2.7 schema: 1 integrity, on-car oap-sdk build, and renderd tools', () => {
     const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
     assert.equal(repo.schema, 1);
     const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
     const appComp = repo.components.find((c) => c.id === 'asd20d');
     assert.ok(engineComp && appComp);
-    assert.equal(engineComp.version, '0.2.6');
+    assert.equal(engineComp.version, '0.2.7');
     assert.equal(appComp.requires['mgu-deploy'], '0.6.1');
-    assert.equal(appComp.requires['asd20d-engine'], '0.2.6');
+    assert.equal(appComp.requires['asd20d-engine'], '0.2.7');
     assert.equal(appComp.requires['idrive7-renderd'], '2.1.19');
     assert.equal(appComp.requires['mgu-inputgate'], '1.1.0');
     assert.equal(appComp.build.python, 'kit/tools/build.py');
@@ -517,21 +582,27 @@ test('mgu-repo.json v0.2.6 schema: 1 integrity, on-car oap-sdk build, and render
     assert.ok(fs.existsSync(path.join(ROOT, 'kit', 'renderd', 'prebuilt', 'mgu-renderd')));
 });
 
-test('asd20d-engine systemd unit, component.json, postInstall, and ELF compatibility for MGU (systemd <240, glibc 2.24-2.28)', () => {
+test('asd20d-engine systemd unit, component.json, postInstall, fw helper, and ELF compatibility for MGU (systemd <240, glibc 2.24-2.28)', () => {
     const { execFileSync } = require('child_process');
     const svc = fs.readFileSync(path.join(ROOT, 'native', 'asd20d-engine', 'prebuilt', 'asd20d-engine.service'), 'utf8');
     assert.equal(/StandardOutput=append:/.test(svc), false, 'StandardOutput=append: requires systemd >= 240');
     assert.equal(/\/bin\/sh\s+-c/.test(svc), false, 'asd20d-engine.service must not wrap ExecStart in /bin/sh -c');
     assert.ok(svc.includes('LimitRTPRIO=10'), 'asd20d-engine.service must allow SCHED_RR via LimitRTPRIO=10');
+    assert.ok(svc.includes('ExecStartPre=-/bin/sh /var/opt/asd20d-engine/current/asd20d-fw.sh open'));
+    assert.ok(svc.includes('ExecStopPost=-/bin/sh /var/opt/asd20d-engine/current/asd20d-fw.sh close'));
     assert.ok(svc.includes('ExecStart=/var/opt/asd20d-engine/current/asd20d-engine --log /run/asd20d-engine.log'));
     assert.ok(svc.includes('StartLimitIntervalSec=0'));
     const comp = JSON.parse(fs.readFileSync(path.join(ROOT, 'native', 'asd20d-engine', 'prebuilt', 'component.json'), 'utf8'));
-    assert.equal(comp.version, '0.2.6');
+    assert.equal(comp.version, '0.2.7');
     assert.notEqual(comp.keepRunning, true, 'component.json must not set keepRunning: true');
     assert.ok(Array.isArray(comp.postInstall) && comp.postInstall.includes('asd20d-engine-postinstall.sh'));
+    assert.ok(Array.isArray(comp.files) && comp.files.some((f) => f.path === 'asd20d-fw.sh'));
     const postInstallPath = path.join(ROOT, 'native', 'asd20d-engine', 'prebuilt', 'asd20d-engine-postinstall.sh');
+    const fwPath = path.join(ROOT, 'native', 'asd20d-engine', 'prebuilt', 'asd20d-fw.sh');
     assert.ok(fs.existsSync(postInstallPath), 'prebuilt/asd20d-engine-postinstall.sh missing');
+    assert.ok(fs.existsSync(fwPath), 'prebuilt/asd20d-fw.sh missing');
     execFileSync('sh', ['-n', postInstallPath], { encoding: 'utf8' });
+    execFileSync('sh', ['-n', fwPath], { encoding: 'utf8' });
     const bin = path.join(ROOT, 'native', 'asd20d-engine', 'prebuilt', 'asd20d-engine');
     const dyn = execFileSync('readelf', ['-d', bin], { encoding: 'utf8' });
     const vern = execFileSync('readelf', ['-V', bin], { encoding: 'utf8' });

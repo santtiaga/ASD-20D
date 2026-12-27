@@ -7,13 +7,15 @@ RequiresMountsFor=/var/opt
 StartLimitIntervalSec=0
 
 [Service]
-# Root only to open /run/asd20d-engine.log and bind /run/asd20d/engine.sock for tm_oap_app;
-# drops permanently to nobody + SmartX/AVB/OAP groups before touching ALSA.
+# Root only to open /run/asd20d-engine.log, /run/asd20d-avb-diag.txt, and bind
+# /run/asd20d/engine.sock for tm_oap_app; drops permanently to nobody + SmartX/AVB/OAP groups.
 Type=simple
 User=root
 RuntimeDirectory=asd20d
 RuntimeDirectoryMode=0755
+ExecStartPre=-/bin/sh /var/opt/asd20d-engine/current/asd20d-fw.sh open
 ExecStart=/var/opt/asd20d-engine/current/asd20d-engine --log /run/asd20d-engine.log
+ExecStopPost=-/bin/sh /var/opt/asd20d-engine/current/asd20d-fw.sh close
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=5

@@ -361,7 +361,7 @@ test('audio_probe.js read-only scan, 5.1/AVB detection, engine.log/smartx/AM bin
         const saved = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
         assert.equal(saved.hasCombined8ch, true);
 
-        // Pagination check (7 sections, ENGINE LOG right on Page 2)
+        // Pagination check (8 sections, ENGINE LOG right on Page 2)
         const built = audioProbe.buildProbePages(report, uiMgu22.PROBE_ROWS_PER_PAGE);
         assert.ok(built.pages.length >= 8, `expected >= 8 pages, got ${built.pages.length}`);
         assert.equal(built.sections.length, 8);

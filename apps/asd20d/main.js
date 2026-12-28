@@ -1,6 +1,6 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// ASD 20d v0.2.9 — iDrive 7 OAP app with MGU22 (ID8) 60 fps UI for BMW
+// ASD 20d v0.3.0 — iDrive 7 OAP app with MGU22 (ID8) 60 fps UI for BMW
 // G31/G30 LCI 520d (B47D20 MHEV + ZF 8HP + SA688 Harman Kardon).
 // Strict Node 8 / ES2017 compatible.
 var clientMod = require('./client');
@@ -208,7 +208,7 @@ function createController(ctx, deps) {
             var xmlLines = [];
             try { xmlLines = audioProbeMod.readMediaConfigSnippets(null, probePathHelper); } catch (e) {}
             var parts = [];
-            parts.push('=== ASD-20D v0.2.9 DIAGNOSTIC BUNDLE ===');
+            parts.push('=== ASD-20D v0.3.0 DIAGNOSTIC BUNDLE ===');
             parts.push('at: ' + new Date().toISOString());
             parts.push('outputMode: ' + activeOutputMode() + ' (' + (uiMgu22.OUTPUT_SHORT[activeOutputMode()] || '?') + ')');
             parts.push('engineConnected: ' + engine.connected + ' err=' + (engine.lastError || ''));
@@ -318,18 +318,32 @@ function createController(ctx, deps) {
     function syncRoute(wantOn) {
         var mode = activeOutputMode();
         if (mode === 1 || mode === 3) {
-            if (route.ownedId) route.disconnect();
+            if (route.ownedId) {
+                route.disconnect();
+            } else if (route.state === 'reused') {
+                route.state = 'idle';
+                route.reusedSource = 0;
+                route.why = '';
+            }
             return;
         }
         var targetSrc = mode === 2
             ? routeMod.MEDIA_51_SOURCE_ID
             : (mode === 4 ? routeMod.NAVI_SOURCE_ID : routeMod.OVERLAY_SOURCE_ID);
         if (wantOn && !route.busy && route.state !== 'refused' && route.state !== 'unavailable') {
-            if (!route.ownedId || route.ownedSource !== targetSrc) {
+            var alreadyOwned = route.ownedId && route.ownedSource === targetSrc;
+            var alreadyReused = route.state === 'reused' && route.reusedSource === targetSrc;
+            if (!alreadyOwned && !alreadyReused) {
                 route.connect(targetSrc);
             }
-        } else if (!wantOn && route.ownedId) {
-            route.disconnect();
+        } else if (!wantOn) {
+            if (route.ownedId) {
+                route.disconnect();
+            } else if (route.state === 'reused') {
+                route.state = 'idle';
+                route.reusedSource = 0;
+                route.why = '';
+            }
         }
     }
 
@@ -519,6 +533,7 @@ function createController(ctx, deps) {
         cycleOutput: function () {
             settings.set('output_mode', (activeOutputMode() + 1) % 5);
             route.state = 'idle';
+            route.reusedSource = 0;
             route.why = '';
             pushTelemetry(0, 0);
             return render();
@@ -801,7 +816,7 @@ function createController(ctx, deps) {
         }
         if (settings && settings.onChange) {
             settings.onChange(function (key) {
-                if (key === 'output_mode') { route.state = 'idle'; route.why = ''; }
+                if (key === 'output_mode') { route.state = 'idle'; route.reusedSource = 0; route.why = ''; }
                 pushTelemetry(0, 0);
             });
         }

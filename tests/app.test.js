@@ -46,7 +46,7 @@ function makeMockSignals(handlers) {
     };
 }
 
-test('client.js v0.2.8 packAsk and parseSay 48B/32B framing + pingCh 1..8', () => {
+test('client.js v0.3.0 packAsk and parseSay 48B/32B framing + pingCh 1..8', () => {
     const buf = client.packAsk({
         rpm: 3150, torqueNm: 380, maxTorqueNm: 400, speedKmh: 92, dtS: 0.05,
         on: true, fresh: client.FRESH_TORQUE, preset: 2, outputMode: 3, volume: 75,
@@ -188,6 +188,59 @@ test('route.js overlay, OAPGenericMedia 5.1 busy-sink refusal, MainSink fallback
         for (const c of signals.calls) {
             assert.equal(c.method.toLowerCase().includes('volume'), false);
         }
+
+        // Reusing an already-active OAPGenericMedia (1046) -> MediaSink_Front (1024) route
+        const tmpReuse = fs.mkdtempSync(path.join(os.tmpdir(), 'asd20d_route_reuse_'));
+        try {
+            const reuseSignals = makeMockSignals({
+                getListMainSources: () => ({ listMainSources: [
+                    { sourceID: MEDIA_51_SOURCE_ID, name: 'OAPGenericMedia' },
+                    { sourceID: 266, name: 'CarPlayMedia' }
+                ]}),
+                getListMainConnections: () => ({ listMainConnections: [
+                    { mainConnectionID: 52, sourceID: MEDIA_51_SOURCE_ID, sinkID: FRONT_SINK_ID, connectionState: 'CS_CONNECTED' }
+                ]}),
+                connect: () => { throw new Error('must not call connect when reusing'); },
+                disconnect: () => { throw new Error('must not call disconnect on reused connection'); }
+            });
+            const reuseRoute = new OverlayRoute({ signals: reuseSignals, dataDir: tmpReuse });
+            const okReuse = await reuseRoute.connect(MEDIA_51_SOURCE_ID);
+            assert.equal(okReuse, true);
+            assert.equal(reuseRoute.state, 'reused');
+            assert.equal(reuseRoute.ownedId, 0);
+            assert.equal(reuseRoute.reusedSource, MEDIA_51_SOURCE_ID);
+            assert.ok(reuseRoute.why.includes('52'));
+            assert.equal(fs.existsSync(path.join(tmpReuse, 'route-open.json')), false);
+
+            const okDisc = await reuseRoute.disconnect();
+            assert.equal(okDisc, true);
+            assert.equal(reuseRoute.state, 'idle');
+            assert.equal(reuseRoute.reusedSource, 0);
+            assert.equal(reuseSignals.calls.some((c) => c.method === 'connect' || c.method === 'disconnect'), false);
+        } finally {
+            fs.rmSync(tmpReuse, { recursive: true, force: true });
+        }
+
+        // Still refuses when another source (CarPlayMedia / 266) occupies MediaSink_Front
+        const tmpBusy = fs.mkdtempSync(path.join(os.tmpdir(), 'asd20d_route_busy_'));
+        try {
+            const busySignals = makeMockSignals({
+                getListMainSources: () => ({ listMainSources: [
+                    { sourceID: MEDIA_51_SOURCE_ID, name: 'OAPGenericMedia' },
+                    { sourceID: 266, name: 'CarPlayMedia' }
+                ]}),
+                getListMainConnections: () => ({ listMainConnections: [
+                    { mainConnectionID: 61, sourceID: 266, sinkID: FRONT_SINK_ID, connectionState: 'CS_CONNECTED' }
+                ]})
+            });
+            const busyRoute = new OverlayRoute({ signals: busySignals, dataDir: tmpBusy });
+            const okBusy = await busyRoute.connect(MEDIA_51_SOURCE_ID);
+            assert.equal(okBusy, false);
+            assert.equal(busyRoute.state, 'refused');
+            assert.ok(busyRoute.why.includes('CarPlayMedia'));
+        } finally {
+            fs.rmSync(tmpBusy, { recursive: true, force: true });
+        }
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -241,19 +294,16 @@ test('audio_probe.js read-only scan, 5.1/AVB detection, engine.log/smartx/AM bin
             ]}),
             getListMainConnections: () => ({ listMainConnections: [
                 { mainConnectionID: 7, sourceID: 287, sinkID: FRONT_SINK_ID, connectionState: 2 }
-            ]}),
-            getListMainSinkSoundProperties: (args) => {
-                assert.equal(args.sinkID, MAIN_SINK_ID);
-                return { listMainSinkSoundProperties: [{ type: 1, value: 0 }] };
-            }
+            ]})
         });
         const route = new OverlayRoute({ signals, dataDir: tmpData });
         const report = await audioProbe.runAudioProbe({ root: tmpRoot, route, dataDir: tmpData });
 
-        // Must never call connect, disconnect, or setVolume
+        // Must never call connect, disconnect, setVolume, or unsupported getListMainSinkSoundProperties
         for (const c of signals.calls) {
             assert.equal(/^(connect|disconnect)$/i.test(c.method), false);
             assert.equal(c.method.toLowerCase().includes('volume'), false);
+            assert.notEqual(c.method, 'getListMainSinkSoundProperties');
         }
 
         assert.equal(report.hasCombined8ch, true);
@@ -276,19 +326,8 @@ test('audio_probe.js read-only scan, 5.1/AVB detection, engine.log/smartx/AM bin
         assert.equal(report.am.sinks.length, 1);
         assert.equal(report.am.sources.length, 3);
         assert.equal(report.am.connections.length, 1);
-        assert.deepEqual(report.am.mainSinkSoundProps, [{ type: 1, value: 0 }]);
-
-        // Verify graceful empty array when getListMainSinkSoundProperties errors
-        const errSignals = makeMockSignals({
-            getListMainSinks: () => ({ listMainSinks: [] }),
-            getListMainSources: () => ({ listMainSources: [] }),
-            getListMainConnections: () => ({ listMainConnections: [] }),
-            getListMainSinkSoundProperties: () => { throw new Error('unsupported'); }
-        });
-        const errRoute = new OverlayRoute({ signals: errSignals, dataDir: tmpData });
-        const errAll = await errRoute.inspectAll();
-        assert.deepEqual(errAll.mainSinkSoundProps, []);
-        assert.ok(errAll.errors.some((e) => e.includes('getListMainSinkSoundProperties')));
+        assert.deepEqual(report.am.mainSinkSoundProps, []);
+        assert.deepEqual(report.am.errors, []);
 
         // JSON export written atomically
         const jsonPath = path.join(tmpData, audioProbe.REPORT_FILE);
@@ -553,7 +592,7 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     const srv = new wifiLog.WifiLogServer({
         port: 0,
         host: '127.0.0.1',
-        getEngineLog: () => 'asd20d-engine: ready: 0.2.8\n',
+        getEngineLog: () => 'asd20d-engine: ready: 0.3.0\n',
         getAvbDiag: () => '=== ALSA PLUGINS ===\nlibasound_module_pcm_smartx.so\n',
         getProbeJson: () => '{"ok":true}',
         getBundle: (fresh) => Promise.resolve('BUNDLE fresh=' + fresh + ' READY AVB PROBE'),
@@ -588,7 +627,7 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         assert.ok(bdl.body.includes('fresh=true'));
         const elog = await req('GET', '/engine.log');
         assert.equal(elog.status, 200);
-        assert.ok(elog.body.includes('ready: 0.2.8'));
+        assert.ok(elog.body.includes('ready: 0.3.0'));
         const avb = await req('GET', '/avb.txt');
         assert.equal(avb.status, 200);
         assert.ok(avb.body.includes('ALSA PLUGINS'));
@@ -646,18 +685,18 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     }
 });
 
-test('mgu-repo.json v0.2.8 schema: 1 integrity, app v0.2.9, on-car oap-sdk build, and renderd tools', () => {
+test('mgu-repo.json v0.3.0 schema: 1 integrity, app v0.3.0, on-car oap-sdk build, and renderd tools', () => {
     const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
     const appJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
     assert.equal(repo.schema, 1);
-    assert.equal(appJson.version, '0.2.9');
-    assert.equal(appJson.requires['asd20d-engine'], '0.2.8');
+    assert.equal(appJson.version, '0.3.0');
+    assert.equal(appJson.requires['asd20d-engine'], '0.3.0');
     const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
     const appComp = repo.components.find((c) => c.id === 'asd20d');
     assert.ok(engineComp && appComp);
-    assert.equal(engineComp.version, '0.2.8');
+    assert.equal(engineComp.version, '0.3.0');
     assert.equal(appComp.requires['mgu-deploy'], '0.6.1');
-    assert.equal(appComp.requires['asd20d-engine'], '0.2.8');
+    assert.equal(appComp.requires['asd20d-engine'], '0.3.0');
     assert.equal(appComp.requires['idrive7-renderd'], '2.1.19');
     assert.equal(appComp.requires['mgu-inputgate'], '1.1.0');
     assert.equal(appComp.build.python, 'kit/tools/build.py');
@@ -679,7 +718,7 @@ test('asd20d-engine systemd unit, component.json, postInstall, fw helper, and EL
     assert.ok(svc.includes('ExecStart=/var/opt/asd20d-engine/current/asd20d-engine --log /run/asd20d-engine.log'));
     assert.ok(svc.includes('StartLimitIntervalSec=0'));
     const comp = JSON.parse(fs.readFileSync(path.join(ROOT, 'native', 'asd20d-engine', 'prebuilt', 'component.json'), 'utf8'));
-    assert.equal(comp.version, '0.2.8');
+    assert.equal(comp.version, '0.3.0');
     assert.notEqual(comp.keepRunning, true, 'component.json must not set keepRunning: true');
     assert.ok(Array.isArray(comp.postInstall) && comp.postInstall.includes('asd20d-engine-postinstall.sh'));
     assert.ok(Array.isArray(comp.files) && comp.files.some((f) => f.path === 'asd20d-fw.sh'));

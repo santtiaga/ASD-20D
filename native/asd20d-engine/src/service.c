@@ -641,12 +641,10 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
                 ping_phase = 0.0;
                 ping_sub_phase = 0.0;
                 ping_clock_s = 0.0;
-                if (last_ping_ch == 0u) {
-                    char pm[80];
-                    snprintf(pm, sizeof(pm), "ch=%u pcm_ch=%u rate=%u",
-                             (unsigned)a.ping_ch, ch, rate);
-                    log_msg("ping start", pm);
-                }
+                char pm[80];
+                snprintf(pm, sizeof(pm), "ch=%u pcm_ch=%u rate=%u mode=%u",
+                         (unsigned)a.ping_ch, ch, rate, (unsigned)a.output_mode);
+                log_msg("ping ch", pm);
                 last_ping_ch = a.ping_ch;
             }
             float pvol = ((float)a.volume / 100.0f);

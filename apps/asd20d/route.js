@@ -75,6 +75,7 @@ function OverlayRoute(opts) {
     this.proxy = null;
     this.ownedId = 0;
     this.ownedSource = 0;
+    this.reusedSource = 0;
     this.state = 'idle';
     this.why = '';
     this.busy = false;
@@ -151,6 +152,7 @@ OverlayRoute.prototype.inspect = function () {
         }
         var active = [];
         var frontBusy = [];
+        var frontActive = [];
         var promptName = '';
         for (var j = 0; j < conns.length; j++) {
             var c = conns[j];
@@ -158,11 +160,15 @@ OverlayRoute.prototype.inspect = function () {
             var nm = srcName[c.sourceID] || String(c.sourceID);
             active.push(nm);
             var cid = connIdOf(c);
+            var isFront = (c.sinkID === FRONT_SINK_ID || c.sinkID === undefined);
+            if (isFront) {
+                frontActive.push({ sourceID: Number(c.sourceID), cid: cid, name: nm });
+            }
             var isOurs = (self.ownedId > 0 && cid === self.ownedId) ||
                          (c.sourceID === OVERLAY_SOURCE_ID) ||
                          (self.ownedSource > 0 && c.sourceID === self.ownedSource);
             if (!isOurs) {
-                if (c.sinkID === FRONT_SINK_ID || c.sinkID === undefined) {
+                if (isFront) {
                     frontBusy.push(nm);
                 }
                 if (!promptName && isPromptSourceName(nm)) {
@@ -172,7 +178,7 @@ OverlayRoute.prototype.inspect = function () {
         }
         self.lastActiveOther = active.join(', ');
         self.activePrompt = promptName;
-        return { sources: sources, connections: conns, activeNames: active, frontBusy: frontBusy, prompt: promptName };
+        return { sources: sources, connections: conns, activeNames: active, frontBusy: frontBusy, frontActive: frontActive, prompt: promptName };
     });
 };
 
@@ -199,14 +205,13 @@ OverlayRoute.prototype.inspectAll = function () {
         return Promise.all([
             safeCall('getListMainSinks'),
             safeCall('getListMainSources'),
-            safeCall('getListMainConnections'),
-            safeCall('getListMainSinkSoundProperties', { sinkID: MAIN_SINK_ID })
+            safeCall('getListMainConnections')
         ]);
     }).then(function (res) {
         var rawSinks = res[0] ? extractList(res[0]) : [];
         var rawSources = res[1] ? extractList(res[1]) : [];
         var rawConns = res[2] ? extractList(res[2]) : [];
-        var mainSinkSoundProps = res[3] ? extractList(res[3]) : [];
+        var mainSinkSoundProps = [];
 
         var sinkMap = {};
         var sinks = [];
@@ -280,8 +285,16 @@ OverlayRoute.prototype.connect = function (sourceId) {
     if (sourceId === MEDIA_51_SOURCE_ID || sourceId === INTERRUPT_SOURCE_ID || sourceId === NAVI_SOURCE_ID) {
         targetSrc = sourceId;
     }
-    if (this.ownedId > 0 && this.ownedSource === targetSrc) return Promise.resolve(true);
+    if ((this.ownedId > 0 && this.ownedSource === targetSrc) ||
+        (this.state === 'reused' && this.reusedSource === targetSrc)) {
+        return Promise.resolve(true);
+    }
     if (this.busy) return Promise.resolve(false);
+    if (this.state === 'reused' && this.reusedSource !== targetSrc) {
+        this.reusedSource = 0;
+        this.state = 'idle';
+        this.why = '';
+    }
     this.busy = true;
     this.state = 'joining';
     this.why = '';
@@ -305,11 +318,40 @@ OverlayRoute.prototype.connect = function (sourceId) {
     return prep.then(function () {
         if (targetSrc === MEDIA_51_SOURCE_ID) {
             return self.inspect().then(function (info) {
-                if (info.frontBusy && info.frontBusy.length > 0) {
+                var sameMedia = [];
+                var otherFront = [];
+                if (info.frontActive && info.frontActive.length > 0) {
+                    for (var i = 0; i < info.frontActive.length; i++) {
+                        var fa = info.frontActive[i];
+                        var isOurs = (self.ownedId > 0 && fa.cid === self.ownedId) ||
+                                     (fa.sourceID === OVERLAY_SOURCE_ID) ||
+                                     (self.ownedSource > 0 && fa.sourceID === self.ownedSource);
+                        if (isOurs) continue;
+                        if (fa.sourceID === MEDIA_51_SOURCE_ID) {
+                            sameMedia.push(fa);
+                        } else {
+                            otherFront.push(fa.name);
+                        }
+                    }
+                } else if (info.frontBusy && info.frontBusy.length > 0) {
+                    otherFront = info.frontBusy.slice();
+                }
+                if (otherFront.length > 0) {
                     self.busy = false;
+                    self.reusedSource = 0;
                     self.state = 'refused';
-                    self.why = 'MediaSink_Front busy (' + info.frontBusy.join(', ') + ')';
+                    self.why = 'MediaSink_Front busy (' + otherFront.join(', ') + ')';
                     self.log.warn('5.1 route skipped: ' + self.why);
+                    return null;
+                }
+                if (sameMedia.length > 0) {
+                    self.busy = false;
+                    self.ownedId = 0;
+                    self.ownedSource = 0;
+                    self.reusedSource = MEDIA_51_SOURCE_ID;
+                    self.state = 'reused';
+                    self.why = 'reusing active OAPGenericMedia cid=' + sameMedia[0].cid;
+                    self.log.info('5.1 route reused: ' + self.why);
                     return null;
                 }
                 return self._ensureProxy();
@@ -332,8 +374,9 @@ OverlayRoute.prototype.connect = function (sourceId) {
         });
     }).then(function (res) {
         self.busy = false;
-        if (!res) return false;
+        if (!res) return self.state === 'reused';
         if (!res.ok) {
+            self.reusedSource = 0;
             self.state = 'refused';
             self.why = 'AM src=' + targetSrc + ' err=' + res.code + (res.firstCode !== undefined ? (' (front err=' + res.firstCode + ')') : '');
             self.log.warn('route connect refused: ' + self.why);
@@ -341,6 +384,7 @@ OverlayRoute.prototype.connect = function (sourceId) {
         }
         self.ownedId = res.cid;
         self.ownedSource = targetSrc;
+        self.reusedSource = 0;
         self._saveNote(res.cid, targetSrc, res.sinkId);
         self.state = 'joined';
         self.why = 'src=' + targetSrc + ' sink=' + res.sinkId + ' cid=' + res.cid;
@@ -348,6 +392,7 @@ OverlayRoute.prototype.connect = function (sourceId) {
         return true;
     }, function (err) {
         self.busy = false;
+        self.reusedSource = 0;
         self.state = 'unavailable';
         self.why = err && err.message ? err.message : String(err);
         self.log.warn('route connect error: ' + self.why);
@@ -358,9 +403,11 @@ OverlayRoute.prototype.connect = function (sourceId) {
 OverlayRoute.prototype.disconnect = function () {
     var self = this;
     var cid = this.ownedId;
+    this.reusedSource = 0;
     if (!cid) {
         this.state = 'idle';
         this.ownedSource = 0;
+        this.why = '';
         return Promise.resolve(true);
     }
     this.ownedId = 0;

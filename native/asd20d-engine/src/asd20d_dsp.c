@@ -939,10 +939,12 @@ void asd_dsp_render_48k_combined8_s16(AsdDsp *st, int16_t *out8, uint32_t frames
         render_block_internal(st, NULL, buf_lr, buf_51, chunk, 1, 0);
         for (uint32_t i = 0; i < chunk; ++i) {
             int16_t *d = out8 + (done + i) * 8u;
-            d[0] = f_to_s16(buf_lr[i * 2u + 0u]);
-            d[1] = f_to_s16(buf_lr[i * 2u + 1u]);
-            d[2] = buf_51[i * 6u + 0u];
-            d[3] = buf_51[i * 6u + 1u];
+            int16_t l_s16 = f_to_s16(buf_lr[i * 2u + 0u]);
+            int16_t r_s16 = f_to_s16(buf_lr[i * 2u + 1u]);
+            d[0] = l_s16;
+            d[1] = r_s16;
+            d[2] = l_s16;           /* Active CF_48_STEREO L slot on MGU SmartXbar */
+            d[3] = r_s16;           /* Active CF_48_STEREO R slot on MGU SmartXbar */
             d[4] = buf_51[i * 6u + 2u];
             d[5] = buf_51[i * 6u + 3u];
             d[6] = buf_51[i * 6u + 4u];

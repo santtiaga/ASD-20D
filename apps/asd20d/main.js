@@ -8,6 +8,7 @@ var routeMod = require('./route');
 var bus = require('./signals_bus');
 var uiMgu22 = require('./ui_mgu22');
 var audioProbeMod = require('./audio_probe');
+var ramAvbTestMod = require('./ram_avb_test');
 var wifiLogMod = require('./wifi_log');
 
 var EngineClient = clientMod.EngineClient;
@@ -179,6 +180,12 @@ function createController(ctx, deps) {
         catch (e) { return ''; }
     }
 
+    function getRamAvbTestLogText() {
+        var saved = ramAvbTestMod.readSavedLog(null, ctx.dataDir);
+        if (saved) return saved;
+        return probeReport && probeReport.ramAvbTest ? String(probeReport.ramAvbTest.logText || '') : '';
+    }
+
     function getProbeJsonText() {
         try { return probeReport ? JSON.stringify(probeReport, null, 2) : '{}'; }
         catch (e) { return '{}'; }
@@ -226,6 +233,9 @@ function createController(ctx, deps) {
             parts.push('=== MEDIACONFIG XML SNIPPETS ===');
             parts.push(xmlLines.length ? xmlLines.join('\n') : '(none)');
             parts.push('');
+            parts.push('=== RAM / AVB READ-ONLY TEST LOG ===');
+            parts.push(rep && rep.ramAvbTest ? (rep.ramAvbTest.logText || '(empty)') : getRamAvbTestLogText());
+            parts.push('');
             parts.push('=== AUDIO BUS PROBE JSON ===');
             parts.push(rep ? JSON.stringify(rep, null, 2) : '{}');
             return parts.join('\n') + '\n';
@@ -238,6 +248,7 @@ function createController(ctx, deps) {
         getBundle: buildBundleText,
         getEngineLog: getFullEngineLog,
         getAvbDiag: getAvbDiagText,
+        getRamAvbTestLog: getRamAvbTestLogText,
         getProbeJson: getProbeJsonText,
         pathHelper: probePathHelper,
         log: log

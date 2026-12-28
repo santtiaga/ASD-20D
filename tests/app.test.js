@@ -709,6 +709,14 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         const audioManagerBytes = execFileSync('tar', ['-xOf', tmpArchive, 'usr/bin/AudioManager']);
         assert.deepEqual(audioManagerBytes, runtimeFixtures[0][1]);
 
+        const missingStubPath = path.join(tmpRoot, runtimeFixtures[6][0]);
+        fs.unlinkSync(missingStubPath);
+        const partialRuntimeJson = await req('GET', '/system-binaries.json');
+        const partialRuntimeInv = JSON.parse(partialRuntimeJson.body);
+        assert.equal(partialRuntimeInv.expected, 7);
+        assert.equal(partialRuntimeInv.count, 6);
+        assert.ok(partialRuntimeInv.skipped.some((f) => f.origPath === '/usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so' && f.reason === 'not_found'));
+
         const bad = await req('POST', '/');
         assert.equal(bad.status, 405);
     } finally {

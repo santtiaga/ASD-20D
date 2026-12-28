@@ -437,11 +437,12 @@ function amBinPriority(name) {
     if (name === 'AVBSourceSinkMGU.bin') return 0;
     if (name === 'AVBConfig.bin') return 1;
     if (name === 'DOMAIN_AVB.bin') return 2;
-    if (name === 'DOMAIN_MGU.bin') return 3;
-    if (/^SmartXMGU/i.test(name)) return 4;
-    if (name === 'domains.bin') return 5;
-    if (/^ram/i.test(name)) return 6;
-    if (name === 'volumeControls.bin') return 7;
+    if (name === 'DOMAIN_RAM.bin') return 3;
+    if (name === 'DOMAIN_MGU.bin') return 4;
+    if (/^SmartXMGU/i.test(name)) return 5;
+    if (name === 'domains.bin') return 6;
+    if (/^ram/i.test(name)) return 7;
+    if (name === 'volumeControls.bin') return 8;
     return 8;
 }
 
@@ -833,7 +834,7 @@ function buildProbePages(report, rowsPerPage) {
                 section: 'AM BIN CFG',
                 tag: hj === 0 ? trunc(entry.file, 16) : '...',
                 text: hits[hj],
-                status: /MGU_GW|MULTICHANNEL|COMBINED|OAPGeneric/i.test(hits[hj]) ? 'ok' : 'accent'
+                status: /RAM_GW|AVB_RAM_GW|MGU_GW|MULTICHANNEL|COMBINED|OAPGeneric/i.test(hits[hj]) ? 'ok' : 'accent'
             });
         }
     }

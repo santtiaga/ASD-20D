@@ -68,15 +68,31 @@ function safeStat(fsMod, fullPath) {
     catch (e) { return null; }
 }
 
-function safeReadText(fsMod, fullPath, maxBytes) {
+function safeReadBuffer(fsMod, fullPath, maxBytes) {
+    var fd;
     try {
-        var buf = fsMod.readFileSync(fullPath);
-        if (!Buffer.isBuffer(buf)) buf = Buffer.from(String(buf));
-        var lim = maxBytes > 0 ? maxBytes : MAX_TEXT_BYTES;
-        return buf.toString('utf8', 0, Math.min(buf.length, lim));
+        var lim = maxBytes > 0 ? Math.floor(maxBytes) : MAX_TEXT_BYTES;
+        var buf = Buffer.alloc(lim);
+        fd = fsMod.openSync(fullPath, 'r');
+        var total = 0;
+        while (total < lim) {
+            var n = fsMod.readSync(fd, buf, total, lim - total, null);
+            if (!n || n <= 0) break;
+            total += n;
+        }
+        return total === lim ? buf : buf.slice(0, total);
     } catch (e) {
-        return '';
+        return null;
+    } finally {
+        if (fd !== undefined) {
+            try { fsMod.closeSync(fd); } catch (closeError) {}
+        }
     }
+}
+
+function safeReadText(fsMod, fullPath, maxBytes) {
+    var buf = safeReadBuffer(fsMod, fullPath, maxBytes);
+    return buf ? buf.toString('utf8') : '';
 }
 
 function fileRecord(fsMod, pjoin, logicalPath) {
@@ -206,8 +222,8 @@ function scanConfigBinaries(fsMod, pjoin) {
         }
         var bytes;
         try {
-            bytes = fsMod.readFileSync(fullPath);
-            if (!Buffer.isBuffer(bytes)) bytes = Buffer.from(bytes);
+            bytes = safeReadBuffer(fsMod, fullPath, MAX_BINARY_BYTES);
+            if (!bytes) throw new Error('binary read failed');
         } catch (e) {
             out.push({ file: name, path: logicalPath, exists: true, readError: String(e && e.message ? e.message : e), hits: [] });
             continue;

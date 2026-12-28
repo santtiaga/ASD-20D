@@ -24,6 +24,7 @@ const client = require(path.join(APP_DIR, 'client.js'));
 const bus = require(path.join(APP_DIR, 'signals_bus.js'));
 const { OverlayRoute, OVERLAY_SOURCE_ID, MEDIA_51_SOURCE_ID, STEREO_SOURCE_ID, FRONT_SINK_ID, MAIN_SINK_ID, isPromptSourceName } = require(path.join(APP_DIR, 'route.js'));
 const audioProbe = require(path.join(APP_DIR, 'audio_probe.js'));
+const ramAvbTest = require(path.join(APP_DIR, 'ram_avb_test.js'));
 const wifiLog = require(path.join(APP_DIR, 'wifi_log.js'));
 const { createController } = require(path.join(APP_DIR, 'main.js'));
 const uiMgu22 = require(path.join(APP_DIR, 'ui_mgu22.js'));
@@ -256,6 +257,8 @@ function makeMockProbeRoot(baseDir) {
     mk('dev/shm');
     wr('dev/shm/avb_MGU_GW_2_SINK_CF_48_MULTICHANNEL_p_ringbuffer', Buffer.alloc(16384));
     wr('dev/shm/avb_MGU_GW_2_SINK_CF_48_STEREO_p_ringbuffer', Buffer.alloc(8192));
+    wr('dev/shm/avb_RAM_GW_1_SOURCE_CF_48_MULTICHANNEL_c_connection', 'ram-source');
+    wr('dev/shm/avb_RAM_GW_2_SINK_CF_48_MULTICHANNEL_p_ringbuffer', Buffer.alloc(12288));
     wr('dev/shm/smartx_MediaSink_AudioOut_Front_CF_48_COMBINED_STEREO_MULTICHANNEL_p_connection', 'c');
     wr('dev/shm/smartx_Media_Overlay_Converter_Source_CF_24_MONO_p_connection', 'c');
     wr('dev/shm/smartx_CarLifeMedia_CF_48_STEREO_p_connection', 'c');
@@ -266,13 +269,24 @@ function makeMockProbeRoot(baseDir) {
     wr('usr/lib/alsa-lib/libasound_module_pcm_smartx.so', 'so');
     wr('usr/share/audiomanager/custom.xml', '<am/>');
     wr('usr/share/audiomanager/AVBSourceSinkMGU.bin', Buffer.from('\x00MGU_GW_5_SINK_CF_48_MULTICHANNEL\x00OAPGenericMedia\x00'));
+    wr('usr/share/audiomanager/DOMAIN_RAM.bin', Buffer.from('\x00DOMAIN_RAM\x00RAM_GW_Out_1\x00RAM_GW_Out_2\x00RAM_GW_Out_3\x00RAM_GW_Out_4\x00InputA_Main\x00InputB_Main\x00MainSink\x00CAPIRoutingPlugin\x00'));
+    wr('usr/share/audiomanager/DOMAIN_AVB.bin', Buffer.from('\x00AVB_RAM_GW_1_SINK\x00AVB_RAM_GW_2_SINK\x00AVB_RAM_GW_3_SINK\x00AVB_RAM_GW_4_SINK\x00'));
+    wr('usr/share/audiomanager/AVBConfig.bin', Buffer.from('\x00AVB_RAM_GW_1_SOURCE\x00AVB_RAM_GW_2_SOURCE\x00AVB_RAM_GW_3_SOURCE\x00AVB_RAM_GW_4_SOURCE\x00'));
+    wr('usr/share/audiomanager/DOMAIN_MGU.bin', Buffer.from('\x00MGU_GW_IN_1\x00MGU_GW_OUT_1\x00'));
     wr('etc/mediaconfig/audio.cfg', 'cfg');
     wr('etc/alsa/conf.d/50-smartx.conf', 'pcm');
     wr('usr/share/alsa/alsa.conf.d/50-smartx.conf', 'pcm.smartx {\n type smartx\n}\n');
+    fs.appendFileSync(path.join(baseDir, 'usr/share/alsa/alsa.conf.d/50-smartx.conf'), 'pcm.avb = pcm.smartx\n');
     wr('run/asd20d-engine.log', 'asd20d-engine: dropped root: uid=65534 gid=917\nasd20d-engine: ready: 0.2.5\n');
     wr('proc/100/comm', 'AudioManager\n');
     wr('proc/101/comm', 'avb_streamhandl\n');
     wr('proc/102/comm', 'AlsaRoutingAdap\n');
+    wr('proc/103/comm', 'AVBSourceSinkController\n');
+    wr('proc/103/cmdline', '/usr/bin/AVBSourceSinkController\0-p\0/usr/share/audiomanager/AVBSourceSinkMGU.bin\0-S\0MGU\0');
+    wr('proc/101/cmdline', '/usr/bin/avb_streamhandler_app_someip\0--target\0Harman_MGU_B1\0');
+    wr('run/smartx/avb_MGU_GW_1_SINK_CF_48_MULTICHANNEL_p.lock', 'lock');
+    var lockInode = fs.statSync(path.join(baseDir, 'run/smartx/avb_MGU_GW_1_SINK_CF_48_MULTICHANNEL_p.lock')).ino;
+    wr('proc/locks', '1: POSIX ADVISORY WRITE 102 00:1f:' + lockInode + ' 0 EOF\n');
     wr('proc/asound/cards', ' 0 [SmartX         ]: smartx - SmartX Audio\n');
     wr('proc/asound/pcm', '00-00: SmartX Playback : playback 8\n');
     wr('proc/asound/card0/pcm0p/sub0/hw_params', 'access: RW_INTERLEAVED\nformat: S16_LE\nchannels: 8\nrate: 48000 (48000/1)\n');
@@ -311,11 +325,22 @@ test('audio_probe.js read-only scan, 5.1/AVB detection, engine.log/smartx/AM bin
         assert.equal(report.hasAvbStereo, true);
         assert.equal(report.hasOverlay, true);
         assert.equal(report.hasCarLife, true);
-        assert.equal(report.avbCount, 2);
+        assert.equal(report.avbCount, 4);
         assert.equal(report.smartxCount, 15);
         assert.ok(report.engineLog.some((l) => l.includes('dropped root')));
         assert.ok(report.smartxConf.some((l) => l.includes('pcm.smartx')));
-        assert.ok(report.amBinaries.length === 1 && report.amBinaries[0].hits.some((h) => h.includes('MGU_GW_5_SINK')));
+        assert.ok(report.amBinaries.some((entry) => entry.file === 'AVBSourceSinkMGU.bin' && entry.hits.some((h) => h.includes('MGU_GW_5_SINK'))));
+        assert.ok(report.amBinaries.some((entry) => entry.file === 'DOMAIN_RAM.bin' && entry.hits.some((h) => h.includes('RAM_GW_Out_4'))));
+        assert.ok(report.ramAvbTest);
+        assert.ok(report.ramAvbTest.summary.some((row) => row.tag === 'DOMAIN_RAM' && row.status === 'ok'));
+        assert.ok(report.ramAvbTest.endpoints.some((ep) => ep.name.includes('RAM_GW_1')));
+        assert.ok(report.ramAvbTest.locks.some((lock) => lock.path.includes('avb_MGU_GW_1_SINK')));
+        assert.ok(report.ramAvbTest.processes.some((p) => p.comm === 'AVBSourceSinkController' && p.cmdline.includes('MGU')));
+        assert.ok(report.ramAvbTest.logText.includes('NO ALSA PCM opened'));
+        assert.equal(report.ramAvbTest.alsa.avbAliasesSmartx, true);
+        assert.equal(report.ramAvbTest.alsaProc.activeHw.length, 1);
+        assert.ok(report.ramAvbTest.alsaProc.activeHw[0].hwParams.includes('channels: 8'));
+        assert.equal(report.ramAvbTest.savedPath, path.join(tmpData, ramAvbTest.LOG_FILE));
         assert.ok(report.daemons.includes('AudioManager'));
         assert.ok(report.daemons.includes('avb_streamhandl'));
         assert.equal(report.alsa.alsaLib, true);
@@ -336,10 +361,11 @@ test('audio_probe.js read-only scan, 5.1/AVB detection, engine.log/smartx/AM bin
         const saved = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
         assert.equal(saved.hasCombined8ch, true);
 
-        // Pagination check (7 sections, ENGINE LOG right on Page 2)
+        // Pagination check (8 sections, ENGINE LOG right on Page 2)
         const built = audioProbe.buildProbePages(report, uiMgu22.PROBE_ROWS_PER_PAGE);
         assert.ok(built.pages.length >= 8, `expected >= 8 pages, got ${built.pages.length}`);
-        assert.equal(built.sections.length, 7);
+        assert.equal(built.sections.length, 8);
+        assert.equal(built.sections[4].name, 'RAM / AVB TEST');
         assert.equal(built.pages[0].section, 'SUMMARY');
         assert.equal(built.pages[1].section, 'ENGINE LOG');
         assert.equal(built.sections[2].name, 'SMARTX CONF');
@@ -587,6 +613,22 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     wr('usr/share/audiomanager/AVBSourceSinkMGU.bin', Buffer.from([0x0a, 0x03, 0x41, 0x56, 0x42]));
     wr('etc/mediaconfig/mediaapp_config_hu.xml', '<cfg><sink name="MediaSink_Front"/></cfg>\n');
     wr('usr/share/alsa/alsa.conf.d/50-smartx.conf', 'pcm.smartx { type smartx }\n');
+    const runtimeFixtures = [
+        ['usr/bin/AudioManager', Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x01])],
+        ['usr/bin/AVBSourceSinkController', Buffer.from('AVBSourceSinkController')],
+        ['usr/bin/avb_streamhandler_app_someip', Buffer.from('avb_streamhandler_app_someip')],
+        ['usr/lib/audiomanager/control/libPluginControlInterfaceBMW.so', Buffer.from('libPluginControlInterfaceBMW')],
+        ['usr/lib/pluginias-media_transport-avb_configuration_bmw_mgu_harman.so', Buffer.from('avb_configuration_bmw_mgu_harman')],
+        ['usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so', Buffer.from('avb_control_proxy')],
+        ['usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so', Buffer.from('avb_control_stub')]
+    ];
+    const ramGatewayFixtures = [
+        ['usr/share/audiomanager/DOMAIN_RAM.bin', Buffer.from('DOMAIN_RAM: RAM_GW_Out_1 RAM_GW_Out_2 RAM_GW_Out_3 RAM_GW_Out_4')],
+        ['usr/share/audiomanager/DOMAIN_AVB.bin', Buffer.from('DOMAIN_AVB: AVB_RAM_GW_1 AVB_RAM_GW_2 AVB_RAM_GW_3 AVB_RAM_GW_4')],
+        ['usr/share/audiomanager/AVBConfig.bin', Buffer.from('AVBConfig: AVB_RAM_GW_1_SOURCE AVB_RAM_GW_2_SOURCE AVB_RAM_GW_3_SOURCE AVB_RAM_GW_4_SOURCE')]
+    ];
+    for (const fixture of ramGatewayFixtures) wr(fixture[0], fixture[1]);
+    for (const fixture of runtimeFixtures) wr(fixture[0], fixture[1]);
     wr('etc/passwd', 'root:x:0:0:root:/root:/bin/sh\n');
 
     const srv = new wifiLog.WifiLogServer({
@@ -594,6 +636,7 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         host: '127.0.0.1',
         getEngineLog: () => 'asd20d-engine: ready: 0.3.0\n',
         getAvbDiag: () => '=== ALSA PLUGINS ===\nlibasound_module_pcm_smartx.so\n',
+        getRamAvbTestLog: () => '=== ASD-20D RAM / AVB READ-ONLY TEST ===\nTEST READY\n',
         getProbeJson: () => '{"ok":true}',
         getBundle: (fresh) => Promise.resolve('BUNDLE fresh=' + fresh + ' READY AVB PROBE'),
         pathHelper: (absPath) => path.join(tmpRoot, String(absPath).replace(/^\/+/, ''))
@@ -620,6 +663,10 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         assert.ok(home.body.includes('asd20d-diag.txt'));
         assert.ok(home.body.includes('/bins.tar.gz'));
         assert.ok(home.body.includes('/bin/audiomanager/SmartXMGU.bin'));
+        assert.ok(home.body.includes('/system-binaries.tar.gz'));
+        assert.ok(home.body.includes('/usr/bin/AudioManager'));
+        assert.ok(home.body.includes('/usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so'));
+        assert.ok(home.body.includes('/ram-avb-test.log'));
 
         const bdl = await req('GET', '/bundle.txt?fresh=1');
         assert.equal(bdl.status, 200);
@@ -631,6 +678,10 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         const avb = await req('GET', '/avb.txt');
         assert.equal(avb.status, 200);
         assert.ok(avb.body.includes('ALSA PLUGINS'));
+        const ramLog = await req('GET', '/ram-avb-test.log');
+        assert.equal(ramLog.status, 200);
+        assert.ok(String(ramLog.headers['content-disposition'] || '').includes('ram-avb-test.log'));
+        assert.ok(ramLog.body.includes('TEST READY'));
         const pr = await req('GET', '/probe.json');
         assert.equal(pr.status, 200);
         assert.equal(pr.body, '{"ok":true}');
@@ -649,6 +700,14 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
             ]
         );
         assert.equal(inv.files.some((f) => f.id.includes('passwd')), false);
+
+        const runtimeJson = await req('GET', '/system-binaries.json');
+        assert.equal(runtimeJson.status, 200);
+        const runtimeInv = JSON.parse(runtimeJson.body);
+        assert.equal(runtimeInv.expected, 10);
+        assert.equal(runtimeInv.count, 10);
+        assert.equal(runtimeInv.skipped.length, 0);
+        assert.deepEqual(runtimeInv.files.map((f) => f.archivePath).sort(), runtimeFixtures.concat(ramGatewayFixtures).map((f) => f[0]).sort());
 
         const oneBin = await req('GET', '/bin/audiomanager/SmartXMGU.bin');
         assert.equal(oneBin.status, 200);
@@ -676,6 +735,31 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
             'manifest.txt',
             'mediaconfig/mediaapp_config_hu.xml'
         ]);
+
+        const runtimeGzResp = await req('GET', '/system-binaries.tar.gz');
+        assert.equal(runtimeGzResp.status, 200);
+        assert.equal(runtimeGzResp.headers['content-type'], 'application/gzip');
+        assert.ok(String(runtimeGzResp.headers['content-disposition'] || '').includes('asd20d-avb-runtime-binaries.tar.gz'));
+        fs.writeFileSync(tmpArchive, runtimeGzResp.raw);
+        const runtimeListOut = execFileSync('tar', ['-tzf', tmpArchive], { encoding: 'utf8' });
+        const runtimeEntries = runtimeListOut.trim().split('\n').sort();
+        assert.deepEqual(runtimeEntries, runtimeFixtures.concat(ramGatewayFixtures).map((f) => f[0]).concat(['manifest.txt']).sort());
+        const audioManagerBytes = execFileSync('tar', ['-xOf', tmpArchive, 'usr/bin/AudioManager']);
+        assert.deepEqual(audioManagerBytes, runtimeFixtures[0][1]);
+        const domainRamBytes = execFileSync('tar', ['-xOf', tmpArchive, 'usr/share/audiomanager/DOMAIN_RAM.bin']);
+        assert.deepEqual(domainRamBytes, ramGatewayFixtures[0][1]);
+        const domainAvbBytes = execFileSync('tar', ['-xOf', tmpArchive, 'usr/share/audiomanager/DOMAIN_AVB.bin']);
+        assert.deepEqual(domainAvbBytes, ramGatewayFixtures[1][1]);
+        const avbConfigBytes = execFileSync('tar', ['-xOf', tmpArchive, 'usr/share/audiomanager/AVBConfig.bin']);
+        assert.deepEqual(avbConfigBytes, ramGatewayFixtures[2][1]);
+
+        const missingStubPath = path.join(tmpRoot, runtimeFixtures[6][0]);
+        fs.unlinkSync(missingStubPath);
+        const partialRuntimeJson = await req('GET', '/system-binaries.json');
+        const partialRuntimeInv = JSON.parse(partialRuntimeJson.body);
+        assert.equal(partialRuntimeInv.expected, 10);
+        assert.equal(partialRuntimeInv.count, 9);
+        assert.ok(partialRuntimeInv.skipped.some((f) => f.origPath === '/usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so' && f.reason === 'not_found'));
 
         const bad = await req('POST', '/');
         assert.equal(bad.status, 405);

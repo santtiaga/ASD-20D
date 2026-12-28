@@ -587,6 +587,16 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     wr('usr/share/audiomanager/AVBSourceSinkMGU.bin', Buffer.from([0x0a, 0x03, 0x41, 0x56, 0x42]));
     wr('etc/mediaconfig/mediaapp_config_hu.xml', '<cfg><sink name="MediaSink_Front"/></cfg>\n');
     wr('usr/share/alsa/alsa.conf.d/50-smartx.conf', 'pcm.smartx { type smartx }\n');
+    const runtimeFixtures = [
+        ['usr/bin/AudioManager', Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x01])],
+        ['usr/bin/AVBSourceSinkController', Buffer.from('AVBSourceSinkController')],
+        ['usr/bin/avb_streamhandler_app_someip', Buffer.from('avb_streamhandler_app_someip')],
+        ['usr/lib/audiomanager/control/libPluginControlInterfaceBMW.so', Buffer.from('libPluginControlInterfaceBMW')],
+        ['usr/lib/pluginias-media_transport-avb_configuration_bmw_mgu_harman.so', Buffer.from('avb_configuration_bmw_mgu_harman')],
+        ['usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so', Buffer.from('avb_control_proxy')],
+        ['usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so', Buffer.from('avb_control_stub')]
+    ];
+    for (const fixture of runtimeFixtures) wr(fixture[0], fixture[1]);
     wr('etc/passwd', 'root:x:0:0:root:/root:/bin/sh\n');
 
     const srv = new wifiLog.WifiLogServer({
@@ -620,6 +630,9 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         assert.ok(home.body.includes('asd20d-diag.txt'));
         assert.ok(home.body.includes('/bins.tar.gz'));
         assert.ok(home.body.includes('/bin/audiomanager/SmartXMGU.bin'));
+        assert.ok(home.body.includes('/system-binaries.tar.gz'));
+        assert.ok(home.body.includes('/usr/bin/AudioManager'));
+        assert.ok(home.body.includes('/usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so'));
 
         const bdl = await req('GET', '/bundle.txt?fresh=1');
         assert.equal(bdl.status, 200);
@@ -650,6 +663,14 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         );
         assert.equal(inv.files.some((f) => f.id.includes('passwd')), false);
 
+        const runtimeJson = await req('GET', '/system-binaries.json');
+        assert.equal(runtimeJson.status, 200);
+        const runtimeInv = JSON.parse(runtimeJson.body);
+        assert.equal(runtimeInv.expected, 7);
+        assert.equal(runtimeInv.count, 7);
+        assert.equal(runtimeInv.skipped.length, 0);
+        assert.deepEqual(runtimeInv.files.map((f) => f.archivePath).sort(), runtimeFixtures.map((f) => f[0]).sort());
+
         const oneBin = await req('GET', '/bin/audiomanager/SmartXMGU.bin');
         assert.equal(oneBin.status, 200);
         assert.equal(oneBin.headers['content-type'], 'application/octet-stream');
@@ -676,6 +697,17 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
             'manifest.txt',
             'mediaconfig/mediaapp_config_hu.xml'
         ]);
+
+        const runtimeGzResp = await req('GET', '/system-binaries.tar.gz');
+        assert.equal(runtimeGzResp.status, 200);
+        assert.equal(runtimeGzResp.headers['content-type'], 'application/gzip');
+        assert.ok(String(runtimeGzResp.headers['content-disposition'] || '').includes('asd20d-avb-runtime-binaries.tar.gz'));
+        fs.writeFileSync(tmpArchive, runtimeGzResp.raw);
+        const runtimeListOut = execFileSync('tar', ['-tzf', tmpArchive], { encoding: 'utf8' });
+        const runtimeEntries = runtimeListOut.trim().split('\n').sort();
+        assert.deepEqual(runtimeEntries, runtimeFixtures.map((f) => f[0]).concat(['manifest.txt']).sort());
+        const audioManagerBytes = execFileSync('tar', ['-xOf', tmpArchive, 'usr/bin/AudioManager']);
+        assert.deepEqual(audioManagerBytes, runtimeFixtures[0][1]);
 
         const bad = await req('POST', '/');
         assert.equal(bad.status, 405);

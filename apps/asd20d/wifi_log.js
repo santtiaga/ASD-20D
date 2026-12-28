@@ -36,7 +36,10 @@ var SYSTEM_BINARIES = [
     { path: '/usr/lib/audiomanager/control/libPluginControlInterfaceBMW.so', archivePath: 'usr/lib/audiomanager/control/libPluginControlInterfaceBMW.so' },
     { path: '/usr/lib/pluginias-media_transport-avb_configuration_bmw_mgu_harman.so', archivePath: 'usr/lib/pluginias-media_transport-avb_configuration_bmw_mgu_harman.so' },
     { path: '/usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so', archivePath: 'usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so' },
-    { path: '/usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so', archivePath: 'usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so' }
+    { path: '/usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so', archivePath: 'usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so' },
+    { path: '/usr/share/audiomanager/DOMAIN_RAM.bin', archivePath: 'usr/share/audiomanager/DOMAIN_RAM.bin' },
+    { path: '/usr/share/audiomanager/DOMAIN_AVB.bin', archivePath: 'usr/share/audiomanager/DOMAIN_AVB.bin' },
+    { path: '/usr/share/audiomanager/AVBConfig.bin', archivePath: 'usr/share/audiomanager/AVBConfig.bin' }
 ];
 
 var SEC_HEADERS = {
@@ -466,7 +469,7 @@ function buildHtml(data) {
         '<div class="row">' +
         '<a class="btn primary" href="/bundle.txt?fresh=1">Download Full Bundle (asd20d-diag.txt)</a>' +
         '<a class="btn bins" href="/bins.tar.gz">Download .bin + XML Archive (asd20d-am-bins.tar.gz · ' + binFiles.length + ' files, ' + escapeHtml(formatKb(bins.totalBytes)) + ')</a>' +
-        '<a class="btn runtime" href="/system-binaries.tar.gz">Download AVB Runtime Binaries (' + runtimeFiles.length + '/' + SYSTEM_BINARIES.length + ' found)</a>' +
+        '<a class="btn runtime" href="/system-binaries.tar.gz">Download AVB + RAM Gateway Files (' + runtimeFiles.length + '/' + SYSTEM_BINARIES.length + ' found)</a>' +
         '<button class="btn copy" type="button" onclick="copyAll()">Copy All</button>' +
         '<a class="btn" href="/engine.log">Engine Log</a>' +
         '<a class="btn" href="/avb.txt">AVB Diag</a>' +
@@ -475,7 +478,7 @@ function buildHtml(data) {
         '</div>' +
         '<h2>AudioManager .bin &amp; Config Files (' + binFiles.length + ')</h2>' +
         binsHtml +
-        '<h2>AVB Runtime Binaries (' + runtimeFiles.length + '/' + SYSTEM_BINARIES.length + ' available)</h2>' +
+        '<h2>AVB Runtime + RAM Gateway Files (' + runtimeFiles.length + '/' + SYSTEM_BINARIES.length + ' available)</h2>' +
         runtimeHtml +
         '<h2>Engine Log (/run/asd20d-engine.log)</h2>' +
         '<pre id="eng">' + escapeHtml(engineLog) + '</pre>' +
@@ -586,7 +589,7 @@ WifiLogServer.prototype._handleRequest = function (req, res) {
         try {
             var runtimeCol = collectSystemBinaryFiles({ fsMod: this.fsMod, pathHelper: this.pathHelper });
             var runtimeGz = buildTarGz(runtimeCol, this.fsMod, {
-                title: 'ASD-20D AVB Runtime Binaries Archive',
+                title: 'ASD-20D AVB Runtime + RAM Gateway Files Archive',
                 maxTotalBytes: MAX_SYSTEM_TOTAL_BYTES
             });
             return sendBytes(res, 200, runtimeGz, 'application/gzip', {

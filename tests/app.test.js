@@ -596,6 +596,12 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         ['usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so', Buffer.from('avb_control_proxy')],
         ['usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so', Buffer.from('avb_control_stub')]
     ];
+    const ramGatewayFixtures = [
+        ['usr/share/audiomanager/DOMAIN_RAM.bin', Buffer.from('DOMAIN_RAM: RAM_GW_Out_1 RAM_GW_Out_2 RAM_GW_Out_3 RAM_GW_Out_4')],
+        ['usr/share/audiomanager/DOMAIN_AVB.bin', Buffer.from('DOMAIN_AVB: AVB_RAM_GW_1 AVB_RAM_GW_2 AVB_RAM_GW_3 AVB_RAM_GW_4')],
+        ['usr/share/audiomanager/AVBConfig.bin', Buffer.from('AVBConfig: AVB_RAM_GW_1_SOURCE AVB_RAM_GW_2_SOURCE AVB_RAM_GW_3_SOURCE AVB_RAM_GW_4_SOURCE')]
+    ];
+    for (const fixture of ramGatewayFixtures) wr(fixture[0], fixture[1]);
     for (const fixture of runtimeFixtures) wr(fixture[0], fixture[1]);
     wr('etc/passwd', 'root:x:0:0:root:/root:/bin/sh\n');
 
@@ -666,10 +672,10 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         const runtimeJson = await req('GET', '/system-binaries.json');
         assert.equal(runtimeJson.status, 200);
         const runtimeInv = JSON.parse(runtimeJson.body);
-        assert.equal(runtimeInv.expected, 7);
-        assert.equal(runtimeInv.count, 7);
+        assert.equal(runtimeInv.expected, 10);
+        assert.equal(runtimeInv.count, 10);
         assert.equal(runtimeInv.skipped.length, 0);
-        assert.deepEqual(runtimeInv.files.map((f) => f.archivePath).sort(), runtimeFixtures.map((f) => f[0]).sort());
+        assert.deepEqual(runtimeInv.files.map((f) => f.archivePath).sort(), runtimeFixtures.concat(ramGatewayFixtures).map((f) => f[0]).sort());
 
         const oneBin = await req('GET', '/bin/audiomanager/SmartXMGU.bin');
         assert.equal(oneBin.status, 200);
@@ -705,16 +711,22 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         fs.writeFileSync(tmpArchive, runtimeGzResp.raw);
         const runtimeListOut = execFileSync('tar', ['-tzf', tmpArchive], { encoding: 'utf8' });
         const runtimeEntries = runtimeListOut.trim().split('\n').sort();
-        assert.deepEqual(runtimeEntries, runtimeFixtures.map((f) => f[0]).concat(['manifest.txt']).sort());
+        assert.deepEqual(runtimeEntries, runtimeFixtures.concat(ramGatewayFixtures).map((f) => f[0]).concat(['manifest.txt']).sort());
         const audioManagerBytes = execFileSync('tar', ['-xOf', tmpArchive, 'usr/bin/AudioManager']);
         assert.deepEqual(audioManagerBytes, runtimeFixtures[0][1]);
+        const domainRamBytes = execFileSync('tar', ['-xOf', tmpArchive, 'usr/share/audiomanager/DOMAIN_RAM.bin']);
+        assert.deepEqual(domainRamBytes, ramGatewayFixtures[0][1]);
+        const domainAvbBytes = execFileSync('tar', ['-xOf', tmpArchive, 'usr/share/audiomanager/DOMAIN_AVB.bin']);
+        assert.deepEqual(domainAvbBytes, ramGatewayFixtures[1][1]);
+        const avbConfigBytes = execFileSync('tar', ['-xOf', tmpArchive, 'usr/share/audiomanager/AVBConfig.bin']);
+        assert.deepEqual(avbConfigBytes, ramGatewayFixtures[2][1]);
 
         const missingStubPath = path.join(tmpRoot, runtimeFixtures[6][0]);
         fs.unlinkSync(missingStubPath);
         const partialRuntimeJson = await req('GET', '/system-binaries.json');
         const partialRuntimeInv = JSON.parse(partialRuntimeJson.body);
-        assert.equal(partialRuntimeInv.expected, 7);
-        assert.equal(partialRuntimeInv.count, 6);
+        assert.equal(partialRuntimeInv.expected, 10);
+        assert.equal(partialRuntimeInv.count, 9);
         assert.ok(partialRuntimeInv.skipped.some((f) => f.origPath === '/usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so' && f.reason === 'not_found'));
 
         const bad = await req('POST', '/');

@@ -419,7 +419,7 @@ function renderDebugTab(cv, t, vm, actions) {
         'sync', 'REFRESH AM', '', false, t.accent,
         { scale: tileScale, key: 'btn_refresh', onClick: actions.refreshRoute });
     MGU22.drawClimateChromeTile(cv, t, startX + 1 * (tileW + tileGap), tileY,
-        'list_devices', 'AUDIO PROBE', '', false, t.ok,
+        'list_devices', 'RAM/AVB TEST', 'READ-ONLY', false, t.ok,
         { scale: tileScale, key: 'btn_open_probe', onClick: actions.openAndRunProbe });
     MGU22.drawClimateChromeTile(cv, t, startX + 2 * (tileW + tileGap), tileY,
         'fan_filled', pingTitle, pingSub, pingActive, t.warn,
@@ -448,16 +448,17 @@ function renderProbeTab(cv, t, vm, actions) {
     var curPage = totalPages > 0 ? pages[curIdx] : null;
 
     if (vm.probeBusy) {
-        MGU22.drawSectionLabel(cv, t, innerX, 128, 'SCANNING /dev/shm, /proc, ALSA & AUDIOMANAGER...');
+        MGU22.drawSectionLabel(cv, t, innerX, 128, 'SCANNING RAM/AVB, /PROC, ALSA & AUDIOMANAGER...');
         drawProbeRow(cv, t, innerX, 158, width, 'RUNNING', 'Read-only metadata scan in progress (no PCM opened, audio undisturbed)...', 'accent', 0);
     } else if (!vm.probeHasReport || !curPage) {
-        MGU22.drawSectionLabel(cv, t, innerX, 128, 'READ-ONLY MGU AUDIO BUS PROBE (ZERO AUDIO INTERRUPTION)');
+        MGU22.drawSectionLabel(cv, t, innerX, 128, 'READ-ONLY AUDIO + RAM/AVB TEST (ZERO AUDIO INTERRUPTION)');
         var infoRows = [
             { tag: 'AVB / SHM', text: 'Lists /dev/shm/avb_* and smartx_* metadata (uid/gid/mode/size, no PCM open)', status: 'accent' },
             { tag: '5.1 CHECK', text: 'Checks for COMBINED_STEREO_MULTICHANNEL (8ch) and AVB MULTICHANNEL streams', status: 'ok' },
-            { tag: 'AM GRAPH', text: 'Reads all AudioManager MainSinks, MainSources & active routes (read-only)', status: 'accent' },
+            { tag: 'AM GRAPH', text: 'Reads AudioManager MainSinks, MainSources & active routes (read-only)', status: 'accent' },
+            { tag: 'RAM/AVB', text: 'Checks gateway config, /dev/shm endpoints, lock owners, AVB processes and ALSA aliases', status: 'ok' },
             { tag: 'ALSA / CFG', text: 'Lists audio daemons, ALSA cards/hw_params & /usr/share/audiomanager configs', status: 'dim' },
-            { tag: 'JSON DUMP', text: 'Saves full report to dataDir/asd20d-audio-probe.json (mode 0600)', status: 'dim' }
+            { tag: 'LOG EXPORT', text: 'Saves ram-avb-test.log separately; downloadable from Wi-Fi Log (mode 0600)', status: 'dim' }
         ];
         if (vm.probeError) {
             infoRows.push({ tag: 'ERROR', text: truncText(vm.probeError, 90), status: 'warn' });

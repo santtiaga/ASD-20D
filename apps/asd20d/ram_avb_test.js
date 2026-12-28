@@ -50,7 +50,7 @@ function makePathHelper(root) {
     var r = root ? String(root) : '';
     return function (absPath) {
         if (!r) return absPath;
-        return path.join(r, String(absPath).replace(/^\\/+/, ''));
+        return path.join(r, String(absPath).replace(/^\/+/, ''));
     };
 }
 
@@ -98,9 +98,9 @@ function fileRecord(fsMod, pjoin, logicalPath) {
 }
 
 function classifyEndpoint(name, sourceDir) {
-    var direction = /_p(?:\\.|$|_)/i.test(name) ? 'PLAYBACK' : 'UNKNOWN';
-    if (/_c(?:\\.|$|_)/i.test(name)) direction = 'CAPTURE';
-    var isLock = /\\.lock$/i.test(name);
+    var direction = /_p(?:\.|$|_)/i.test(name) ? 'PLAYBACK' : 'UNKNOWN';
+    if (/_c(?:\.|$|_)/i.test(name)) direction = 'CAPTURE';
+    var isLock = /\.lock$/i.test(name);
     var isRing = /ringbuffer/i.test(name);
     var isConnection = /connection/i.test(name);
     return {
@@ -146,13 +146,13 @@ function scanProcesses(fsMod, pjoin) {
         if (!/^[0-9]{1,8}$/.test(pid)) continue;
         checked++;
         var base = '/proc/' + pid;
-        var comm = safeReadText(fsMod, pjoin(base + '/comm'), 256).replace(/[\\r\\n]+/g, '').trim();
+        var comm = safeReadText(fsMod, pjoin(base + '/comm'), 256).replace(/[\r\n]+/g, '').trim();
         if (!comm || !PROCESS_RE.test(comm)) continue;
         var cmdRaw = safeReadText(fsMod, pjoin(base + '/cmdline'), 4096);
-        var cmd = cmdRaw.replace(/\\0/g, ' ').replace(/[\\r\\n\\t]+/g, ' ').trim();
+        var cmd = cmdRaw.replace(/\0/g, ' ').replace(/[\r\n\t]+/g, ' ').trim();
         var status = safeReadText(fsMod, pjoin(base + '/status'), 8192);
-        var uid = /^Uid:\\s+([0-9]+)/m.exec(status);
-        var gid = /^Gid:\\s+([0-9]+)/m.exec(status);
+        var uid = /^Uid:\s+([0-9]+)/m.exec(status);
+        var gid = /^Gid:\s+([0-9]+)/m.exec(status);
         var fds = [];
         var fdDir = pjoin(base + '/fd');
         var fdNames = safeReaddir(fsMod, fdDir);
@@ -160,7 +160,7 @@ function scanProcesses(fsMod, pjoin) {
             try {
                 if (!fsMod.readlinkSync) break;
                 var target = fsMod.readlinkSync(path.join(fdDir, fdNames[f]));
-                if (/avb|smartx|asound|\\/dev\\/shm|\\/run\\/smartx/i.test(String(target))) {
+                if (/avb|smartx|asound|\/dev\/shm|\/run\/smartx/i.test(String(target))) {
                     fds.push({ fd: String(fdNames[f]), target: String(target) });
                 }
             } catch (e) {}
@@ -180,10 +180,10 @@ function scanProcesses(fsMod, pjoin) {
 
 function scanLocks(fsMod, pjoin, inodeMap) {
     var raw = safeReadText(fsMod, pjoin('/proc/locks'), 512 * 1024);
-    var lines = raw.split(/\\r?\\n/).filter(Boolean);
+    var lines = raw.split(/\r?\n/).filter(Boolean);
     var out = [];
     for (var i = 0; i < lines.length && out.length < 160; i++) {
-        var parts = lines[i].trim().split(/\\s+/);
+        var parts = lines[i].trim().split(/\s+/);
         var devInode = parts.length >= 6 ? String(parts[5]) : '';
         var inodeParts = devInode.split(':');
         var inode = inodeParts.length ? inodeParts[inodeParts.length - 1] : '';
@@ -257,14 +257,14 @@ function scanAlsaAliases(fsMod, pjoin) {
         var logicalPath = ALSA_CONFIG_PATHS[i];
         var raw = safeReadText(fsMod, pjoin(logicalPath), 32 * 1024);
         if (!raw) continue;
-        var lines = raw.split(/\\r?\\n/);
+        var lines = raw.split(/\r?\n/);
         var hits = [];
         for (var j = 0; j < lines.length && hits.length < 50; j++) {
             var line = lines[j].trim();
             if (!line || line.charAt(0) === '#') continue;
-            if (/pcm\\.|type\\s+smartx|include|avb|smartx/i.test(line)) {
+            if (/pcm\.|type\s+smartx|include|avb|smartx/i.test(line)) {
                 hits.push(line.slice(0, 220));
-                if (/pcm\\.avb\\s*=\\s*pcm\\.smartx/i.test(line)) matched = true;
+                if (/pcm\.avb\s*=\s*pcm\.smartx/i.test(line)) matched = true;
             }
         }
         if (hits.length) out.push({ path: logicalPath, lines: hits });
@@ -402,7 +402,7 @@ function formatLog(report) {
     lines.push(JSON.stringify(report.runtimeFiles, null, 2));
     lines.push('');
     lines.push('=== END TEST ===');
-    return lines.join('\\n') + '\\n';
+    return lines.join('\n') + '\n';
 }
 
 function runRamAvbTest(opts) {

@@ -272,6 +272,31 @@ function scanAlsaAliases(fsMod, pjoin) {
     return { files: out, avbAliasesSmartx: matched };
 }
 
+function scanAlsaProc(fsMod, pjoin) {
+    var cards = safeReadText(fsMod, pjoin('/proc/asound/cards'), 8192);
+    var pcm = safeReadText(fsMod, pjoin('/proc/asound/pcm'), 8192);
+    var activeHw = [];
+    var root = pjoin('/proc/asound');
+    var cardDirs = safeReaddir(fsMod, root).filter(function (n) { return /^card[0-9]{1,3}$/.test(n); }).slice(0, 16);
+    for (var c = 0; c < cardDirs.length && activeHw.length < 32; c++) {
+        var cardPath = path.join(root, cardDirs[c]);
+        var pcmDirs = safeReaddir(fsMod, cardPath).filter(function (n) { return /^pcm[0-9]{1,3}p$/.test(n); }).slice(0, 16);
+        for (var p = 0; p < pcmDirs.length && activeHw.length < 32; p++) {
+            var pcmPath = path.join(cardPath, pcmDirs[p]);
+            var subs = safeReaddir(fsMod, pcmPath).filter(function (n) { return /^sub[0-9]{1,3}$/.test(n); }).slice(0, 8);
+            for (var q = 0; q < subs.length && activeHw.length < 32; q++) {
+                var hw = safeReadText(fsMod, path.join(pcmPath, subs[q], 'hw_params'), 2048);
+                if (!hw || /closed/i.test(hw)) continue;
+                activeHw.push({
+                    device: cardDirs[c] + '/' + pcmDirs[p] + '/' + subs[q],
+                    hwParams: hw.trim()
+                });
+            }
+        }
+    }
+    return { cards: cards || '(unavailable)', pcm: pcm || '(unavailable)', activeHw: activeHw };
+}
+
 function topologySnapshot(am) {
     var a = am || {};
     var sinks = Array.isArray(a.sinks) ? a.sinks : [];
@@ -395,6 +420,9 @@ function formatLog(report) {
     lines.push('=== ALSA CONFIG ALIASES ===');
     lines.push(JSON.stringify(report.alsa, null, 2));
     lines.push('');
+    lines.push('=== /PROC/ASOUND CARDS, PCMS AND ACTIVE HW_PARAMS ===');
+    lines.push(JSON.stringify(report.alsaProc, null, 2));
+    lines.push('');
     lines.push('=== GATEWAY-RELATED CONFIGURATION STRINGS ===');
     lines.push(JSON.stringify(report.configBinaries, null, 2));
     lines.push('');
@@ -423,6 +451,7 @@ function runRamAvbTest(opts) {
         processes: scanProcesses(fsMod, pjoin),
         audioManager: topologySnapshot(o.am),
         alsa: scanAlsaAliases(fsMod, pjoin),
+        alsaProc: scanAlsaProc(fsMod, pjoin),
         configBinaries: scanConfigBinaries(fsMod, pjoin),
         runtimeFiles: SYSTEM_PATHS.map(function (p) { return fileRecord(fsMod, pjoin, p); }),
         summary: []

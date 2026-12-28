@@ -455,7 +455,7 @@ function buildHtml(data) {
         'button.copy{background:#2d7d46;}' +
         'h2{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:#6fb2ff;margin:16px 0 6px 0;}' +
         '.list{display:flex;flex-direction:column;gap:4px;background:#131b26;border:1px solid #263547;border-radius:8px;padding:8px;}' +
-        'a.item{display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border-radius:6px;text-decoration:none;color:#d6e3f0;font-size:12px;background:#182230;}' +
+        'a.item,.list>div.item{display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border-radius:6px;text-decoration:none;color:#d6e3f0;font-size:12px;background:#182230;}' +
         '.iname{font-family:monospace;word-break:break-all;}' +
         '.isize{color:#8fa3ba;font-size:11px;margin-left:10px;white-space:nowrap;}' +
         '.isize.ok{color:#7fd39a;}.isize.missing{color:#e5a36b;}' +

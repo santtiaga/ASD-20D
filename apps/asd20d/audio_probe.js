@@ -9,6 +9,7 @@
 // Strict Node 8 / ES2017 compatible.
 var fsDefault = require('fs');
 var path = require('path');
+var ramAvbTest = require('./ram_avb_test');
 
 var SHM_CAP = 512;
 var PROC_CAP = 1500;
@@ -301,7 +302,7 @@ var AM_BIN_FILES = [
     '/usr/share/audiomanager/DOMAIN_AVB.bin',
     '/usr/share/audiomanager/DOMAIN_MGU.bin'
 ];
-var AM_BIN_RE = /MGU_GW|MULTICHANNEL|COMBINED|OAPGeneric|MediaSink|Overlay|Interrupt|MainSink|CarLife|CarPlay|CF_48|CF_24|avb_|smartx_/i;
+var AM_BIN_RE = /RAM_GW|AVB_RAM_GW|InputA_Main|InputB_Main|CAPIRoutingPlugin|MGU_GW|MULTICHANNEL|COMBINED|OAPGeneric|MediaSink|Overlay|Interrupt|MainSink|CarLife|CarPlay|CF_48|CF_24|avb_|smartx_/i;
 
 function readTail(fsMod, filePath, maxBytes) {
     var fd;
@@ -565,6 +566,7 @@ function runAudioProbe(opts) {
 
     return amPromise.then(function (am) {
         var nowIso = new Date().toISOString();
+        var ramAvbReport = ramAvbTest.runRamAvbTest({ fsMod: fsMod, root: o.root, am: am, dataDir: o.dataDir });
         var report = {
             schema: 1,
             at: nowIso,
@@ -585,6 +587,7 @@ function runAudioProbe(opts) {
             smartxConf: smartxConf,
             amBinaries: amBinaries,
             am: am,
+            ramAvbTest: ramAvbReport,
             savedPath: ''
         };
         report.savedPath = saveReport(fsMod, o.dataDir, report);
@@ -631,7 +634,7 @@ function buildProbePages(report, rowsPerPage) {
         { section: 'SUMMARY', tag: 'AM GRAPH', text: amText, status: am.available ? 'ok' : 'warn' },
         { section: 'SUMMARY', tag: 'DAEMONS', text: daemons.length ? daemons.join(', ') : 'none detected', status: daemons.length ? 'accent' : 'dim' },
         { section: 'SUMMARY', tag: 'ALSA / LIBS', text: 'libasound:' + (alsa.alsaLib ? 'yes' : 'no') + ' smartx.so:' + (alsa.smartxLib ? 'yes' : 'no') + ' | active hw pcm: ' + (alsa.activeHw ? alsa.activeHw.length : 0), status: (alsa.alsaLib && alsa.smartxLib) ? 'ok' : 'warn' },
-        { section: 'SUMMARY', tag: 'JSON DUMP', text: (r.savedPath ? (REPORT_FILE + ' saved') : 'RAM only (no dataDir)') + ' | use NEXT PAGE / SECTION', status: r.savedPath ? 'ok' : 'dim' }
+        { section: 'SUMMARY', tag: 'JSON DUMP', text: (r.savedPath ? (REPORT_FILE + ' saved') : 'RAM only (no dataDir)') + (r.ramAvbTest && r.ramAvbTest.savedPath ? ' + ram-avb-test.log saved' : '') + ' | use NEXT PAGE / SECTION', status: r.savedPath ? 'ok' : 'dim' }
     ];
 
     // Section 1: AVB / SHM
@@ -843,11 +846,39 @@ function buildProbePages(report, rowsPerPage) {
         });
     }
 
+    // Section: RAM / AVB TEST (read-only snapshot; no PCM open and no route changes).
+    var ramTestRows = [];
+    var ramTest = r.ramAvbTest || {};
+    var ramSummary = Array.isArray(ramTest.summary) ? ramTest.summary : [];
+    for (var ri = 0; ri < ramSummary.length; ri++) {
+        var rr = ramSummary[ri];
+        ramTestRows.push({
+            section: 'RAM / AVB TEST',
+            tag: rr.tag || 'CHECK',
+            text: trunc(rr.text || '', 94),
+            status: rr.status || 'dim'
+        });
+    }
+    var ramEndpoints = Array.isArray(ramTest.endpoints) ? ramTest.endpoints : [];
+    for (var rei = 0; rei < ramEndpoints.length && rei < 28; rei++) {
+        var rep = ramEndpoints[rei];
+        ramTestRows.push({
+            section: 'RAM / AVB TEST',
+            tag: rep.artifact || rep.kind || 'ENDPOINT',
+            text: rep.directory + '/' + rep.name + ' ' + rep.direction + ' gid=' + (rep.gid !== undefined && rep.gid !== null ? rep.gid : '?') + ' mode=' + (rep.mode || '?'),
+            status: /RAM_GW|AVB_RAM_GW/i.test(rep.name) ? 'ok' : 'accent'
+        });
+    }
+    if (!ramTestRows.length) {
+        ramTestRows.push({ section: 'RAM / AVB TEST', tag: 'NOT RUN', text: 'RAM / AVB read-only tester did not return a report', status: 'warn' });
+    }
+
     var sectionBuckets = [
         { name: 'SUMMARY', rows: summaryRows },
         { name: 'ENGINE LOG', rows: engineLogRows },
         { name: 'SMARTX CONF', rows: smartxConfRows },
         { name: 'AM BIN CFG', rows: amBinRows },
+        { name: 'RAM / AVB TEST', rows: ramTestRows },
         { name: 'AVB / SHM', rows: shmRows },
         { name: 'AM ROUTES', rows: amRows },
         { name: 'ALSA / CFG', rows: cfgRows }
@@ -894,5 +925,6 @@ module.exports = {
     readMediaConfigSnippets: readMediaConfigSnippets,
     trunc: trunc,
     REPORT_FILE: REPORT_FILE,
-    CONFIG_DIRS: CONFIG_DIRS
+    CONFIG_DIRS: CONFIG_DIRS,
+    RAM_AVB_TEST_LOG_FILE: ramAvbTest.LOG_FILE
 };

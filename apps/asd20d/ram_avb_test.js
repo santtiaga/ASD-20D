@@ -15,7 +15,7 @@ var MAX_ENDPOINTS = 220;
 var MAX_BINARY_BYTES = 2 * 1024 * 1024;
 var MAX_TEXT_BYTES = 64 * 1024;
 
-var PROCESS_RE = /^(AudioManager|AVBSourceSinkController|AlsaRoutingAdap|avb_streamhandl)/i;
+var PROCESS_RE = /^(AudioManager|AVBSourceSinkC|AVBSourceSinkController|AlsaRoutingAdap|avb_streamhandl)/i;
 var ENDPOINT_RE = /RAM_GW|AVB_RAM_GW|MGU_GW_[1-6]/i;
 var CONFIG_BIN_NAMES = [
     'DOMAIN_RAM.bin',
@@ -326,7 +326,7 @@ function buildSummary(report) {
     var proc = report.processes || [];
     function hasProcess(re) { return proc.some(function (p) { return re.test(p.comm); }); }
     var hasAdapter = hasProcess(/AlsaRoutingAdap/i);
-    var hasAvbController = hasProcess(/AVBSourceSinkController/i);
+    var hasAvbController = hasProcess(/AVBSourceSinkC/i);
     var hasStreamHandler = hasProcess(/avb_streamhandl/i);
     var rows = [
         { tag: 'DOMAIN_RAM', text: ramConfig ? 'RAM_GW_Out_1-4 found in configuration' : 'RAM_GW_Out_1-4 not confirmed in DOMAIN_RAM.bin', status: ramConfig ? 'ok' : 'warn' },

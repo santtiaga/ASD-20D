@@ -98,7 +98,7 @@ function fileRecord(fsMod, pjoin, logicalPath) {
 }
 
 function classifyEndpoint(name, sourceDir) {
-    var direction = /_p(?:\\.|$|_)/i.test(name) ? 'PLAYBACK' : (/ _c(?:\\.|$|_)/i.test(name) ? 'CAPTURE' : 'UNKNOWN');
+    var direction = /_p(?:\\.|$|_)/i.test(name) ? 'PLAYBACK' : 'UNKNOWN';
     if (/_c(?:\\.|$|_)/i.test(name)) direction = 'CAPTURE';
     var isLock = /\\.lock$/i.test(name);
     var isRing = /ringbuffer/i.test(name);
@@ -184,7 +184,9 @@ function scanLocks(fsMod, pjoin, inodeMap) {
     var out = [];
     for (var i = 0; i < lines.length && out.length < 160; i++) {
         var parts = lines[i].trim().split(/\\s+/);
-        var inode = parts.length >= 6 ? parts[5] : '';
+        var devInode = parts.length >= 6 ? String(parts[5]) : '';
+        var inodeParts = devInode.split(':');
+        var inode = inodeParts.length ? inodeParts[inodeParts.length - 1] : '';
         if (inodeMap[inode]) out.push({ path: inodeMap[inode], inode: inode, line: lines[i] });
     }
     return out;

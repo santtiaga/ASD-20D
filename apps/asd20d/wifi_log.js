@@ -16,6 +16,8 @@ var FALLBACK_HOST = '172.16.222.97';
 
 var MAX_FILE_BYTES = 4 * 1024 * 1024;
 var MAX_TOTAL_BYTES = 16 * 1024 * 1024;
+var MAX_SYSTEM_FILE_BYTES = 8 * 1024 * 1024;
+var MAX_SYSTEM_TOTAL_BYTES = 32 * 1024 * 1024;
 var MAX_FILES = 64;
 var SAFE_NAME_RE = /^[A-Za-z0-9_.-]{1,120}$/;
 
@@ -23,6 +25,18 @@ var ALLOW_DIRS = [
     { tag: 'audiomanager', dir: '/usr/share/audiomanager', exts: ['.bin', '.xml', '.cfg', '.json'] },
     { tag: 'mediaconfig',  dir: '/etc/mediaconfig',         exts: ['.xml', '.cfg'] },
     { tag: 'alsa',         dir: '/usr/share/alsa/alsa.conf.d', exts: ['.conf'] }
+];
+
+// Exact read-only allowlist for AVB / AudioManager runtime inspection.
+// Tar entries keep the original relative /usr tree layout.
+var SYSTEM_BINARIES = [
+    { path: '/usr/bin/AudioManager', archivePath: 'usr/bin/AudioManager' },
+    { path: '/usr/bin/AVBSourceSinkController', archivePath: 'usr/bin/AVBSourceSinkController' },
+    { path: '/usr/bin/avb_streamhandler_app_someip', archivePath: 'usr/bin/avb_streamhandler_app_someip' },
+    { path: '/usr/lib/audiomanager/control/libPluginControlInterfaceBMW.so', archivePath: 'usr/lib/audiomanager/control/libPluginControlInterfaceBMW.so' },
+    { path: '/usr/lib/pluginias-media_transport-avb_configuration_bmw_mgu_harman.so', archivePath: 'usr/lib/pluginias-media_transport-avb_configuration_bmw_mgu_harman.so' },
+    { path: '/usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so', archivePath: 'usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so' },
+    { path: '/usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so', archivePath: 'usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so' }
 ];
 
 var SEC_HEADERS = {
@@ -213,6 +227,59 @@ function collectConfigFiles(opts) {
     };
 }
 
+function collectSystemBinaryFiles(opts) {
+    var o = opts || {};
+    var fsMod = o.fsMod || fs;
+    var pHelper = typeof o.pathHelper === 'function' ? o.pathHelper : function (p) { return p; };
+    var files = [];
+    var skipped = [];
+    var totalBytes = 0;
+
+    for (var i = 0; i < SYSTEM_BINARIES.length; i++) {
+        var spec = SYSTEM_BINARIES[i];
+        var fullPath = pHelper(spec.path);
+        var st;
+        try {
+            st = fsMod.statSync(fullPath);
+        } catch (e) {
+            skipped.push({
+                id: 'system/' + spec.archivePath,
+                origPath: spec.path,
+                reason: e && e.code === 'ENOENT' ? 'not_found' : 'stat_failed'
+            });
+            continue;
+        }
+        if (!st || !st.isFile || !st.isFile()) {
+            skipped.push({ id: 'system/' + spec.archivePath, origPath: spec.path, reason: 'not_regular_file' });
+            continue;
+        }
+
+        var size = typeof st.size === 'number' ? st.size : 0;
+        if (size > MAX_SYSTEM_FILE_BYTES) {
+            skipped.push({ id: 'system/' + spec.archivePath, origPath: spec.path, size: size, reason: 'too_large' });
+            continue;
+        }
+        if (totalBytes + size > MAX_SYSTEM_TOTAL_BYTES) {
+            skipped.push({ id: 'system/' + spec.archivePath, origPath: spec.path, size: size, reason: 'max_total_bytes' });
+            continue;
+        }
+
+        files.push({
+            id: 'system/' + spec.archivePath,
+            tag: 'system',
+            name: path.basename(spec.path),
+            origPath: spec.path,
+            archivePath: spec.archivePath,
+            fullPath: fullPath,
+            size: size,
+            mtimeSec: st.mtime ? Math.floor(st.mtime.getTime() / 1000) : 0
+        });
+        totalBytes += size;
+    }
+
+    return { files: files, skipped: skipped, totalBytes: totalBytes };
+}
+
 function writeOctal(buf, off, len, val) {
     var s = Math.max(0, Math.floor(Number(val) || 0)).toString(8);
     var width = len - 1;
@@ -265,8 +332,10 @@ function appendTarEntry(chunks, entryName, dataBuf, mtimeSec) {
     }
 }
 
-function buildTarGz(collection, fsMod) {
+function buildTarGz(collection, fsMod, options) {
     var mod = fsMod || fs;
+    var archiveOptions = options || {};
+    var maxTotalBytes = typeof archiveOptions.maxTotalBytes === 'number' ? archiveOptions.maxTotalBytes : MAX_TOTAL_BYTES;
     var col = collection || { files: [], skipped: [], totalBytes: 0 };
     var list = Array.isArray(col.files) ? col.files : [];
     var skipped = Array.isArray(col.skipped) ? col.skipped.slice() : [];
@@ -285,17 +354,17 @@ function buildTarGz(collection, fsMod) {
             skipped.push({ id: f.id, origPath: f.origPath, size: f.size, reason: 'read_failed' });
             continue;
         }
-        if (usedBytes + data.length > MAX_TOTAL_BYTES) {
+        if (usedBytes + data.length > maxTotalBytes) {
             skipped.push({ id: f.id, origPath: f.origPath, size: data.length, reason: 'max_total_bytes' });
             continue;
         }
         usedBytes += data.length;
-        fileEntries.push({ id: f.id, origPath: f.origPath, data: data, mtimeSec: f.mtimeSec || nowSec });
+        fileEntries.push({ id: f.id, origPath: f.origPath, archivePath: f.archivePath || f.id, data: data, mtimeSec: f.mtimeSec || nowSec });
         archivedLines.push(f.id + '\t' + f.origPath + '\t' + data.length + ' B');
     }
 
     var manifest = [];
-    manifest.push('ASD-20D AudioManager & Config Archive');
+    manifest.push(archiveOptions.title || 'ASD-20D AudioManager & Config Archive');
     manifest.push('at: ' + new Date().toISOString());
     manifest.push('files: ' + fileEntries.length + ', bytes: ' + usedBytes);
     manifest.push('');
@@ -317,7 +386,7 @@ function buildTarGz(collection, fsMod) {
 
     for (var m = 0; m < fileEntries.length; m++) {
         var fe = fileEntries[m];
-        appendTarEntry(chunks, fe.id, fe.data, fe.mtimeSec);
+        appendTarEntry(chunks, fe.archivePath, fe.data, fe.mtimeSec);
     }
 
     chunks.push(Buffer.alloc(1024, 0));
@@ -336,6 +405,24 @@ function buildHtml(data) {
     var avbDiag = data.avbDiag || '(empty)';
     var bins = data.bins || { files: [], totalBytes: 0 };
     var binFiles = Array.isArray(bins.files) ? bins.files : [];
+    var runtimeBins = data.runtimeBins || { files: [], skipped: [], totalBytes: 0 };
+    var runtimeFiles = Array.isArray(runtimeBins.files) ? runtimeBins.files : [];
+    var runtimeSkipped = Array.isArray(runtimeBins.skipped) ? runtimeBins.skipped : [];
+    var runtimeByPath = {};
+    var runtimeSkipByPath = {};
+    for (var rb = 0; rb < runtimeFiles.length; rb++) runtimeByPath[runtimeFiles[rb].origPath] = runtimeFiles[rb];
+    for (var rs = 0; rs < runtimeSkipped.length; rs++) runtimeSkipByPath[runtimeSkipped[rs].origPath] = runtimeSkipped[rs];
+    var runtimeHtml = '<div class="list">';
+    for (var rp = 0; rp < SYSTEM_BINARIES.length; rp++) {
+        var runtimeSpec = SYSTEM_BINARIES[rp];
+        var runtimeFile = runtimeByPath[runtimeSpec.path];
+        var runtimeSkip = runtimeSkipByPath[runtimeSpec.path];
+        var runtimeStatus = runtimeFile ? formatKb(runtimeFile.size) : (runtimeSkip ? runtimeSkip.reason : 'not_found');
+        var runtimeClass = runtimeFile ? 'ok' : 'missing';
+        runtimeHtml += '<div class="item"><span class="iname">' + escapeHtml(runtimeSpec.path) + '</span>' +
+            '<span class="isize ' + runtimeClass + '">' + escapeHtml(runtimeStatus) + '</span></div>';
+    }
+    runtimeHtml += '</div>';
     var combined = '=== ENGINE LOG ===\n' + engineLog + '\n\n=== AVB DIAG ===\n' + avbDiag;
 
     var binsHtml = '';
@@ -364,12 +451,14 @@ function buildHtml(data) {
         'a.btn,button.btn{display:inline-block;padding:11px 14px;border-radius:8px;text-decoration:none;border:0;font-size:14px;font-weight:600;cursor:pointer;color:#fff;background:#1e2d40;}' +
         'a.primary{background:#1b73e8;}' +
         'a.bins{background:#6d3cc4;}' +
+        'a.runtime{background:#8a5528;}' +
         'button.copy{background:#2d7d46;}' +
         'h2{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:#6fb2ff;margin:16px 0 6px 0;}' +
         '.list{display:flex;flex-direction:column;gap:4px;background:#131b26;border:1px solid #263547;border-radius:8px;padding:8px;}' +
         'a.item{display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border-radius:6px;text-decoration:none;color:#d6e3f0;font-size:12px;background:#182230;}' +
         '.iname{font-family:monospace;word-break:break-all;}' +
         '.isize{color:#8fa3ba;font-size:11px;margin-left:10px;white-space:nowrap;}' +
+        '.isize.ok{color:#7fd39a;}.isize.missing{color:#e5a36b;}' +
         'pre{margin:0;padding:12px;border-radius:8px;background:#131b26;border:1px solid #263547;color:#d6e3f0;font-size:11px;line-height:1.45;overflow-x:auto;white-space:pre-wrap;word-break:break-word;}' +
         '</style></head><body>' +
         '<h1>ASD-20D Diagnostics &amp; Logs</h1>' +
@@ -377,6 +466,7 @@ function buildHtml(data) {
         '<div class="row">' +
         '<a class="btn primary" href="/bundle.txt?fresh=1">Download Full Bundle (asd20d-diag.txt)</a>' +
         '<a class="btn bins" href="/bins.tar.gz">Download .bin + XML Archive (asd20d-am-bins.tar.gz · ' + binFiles.length + ' files, ' + escapeHtml(formatKb(bins.totalBytes)) + ')</a>' +
+        '<a class="btn runtime" href="/system-binaries.tar.gz">Download AVB Runtime Binaries (' + runtimeFiles.length + '/' + SYSTEM_BINARIES.length + ' found)</a>' +
         '<button class="btn copy" type="button" onclick="copyAll()">Copy All</button>' +
         '<a class="btn" href="/engine.log">Engine Log</a>' +
         '<a class="btn" href="/avb.txt">AVB Diag</a>' +
@@ -385,6 +475,8 @@ function buildHtml(data) {
         '</div>' +
         '<h2>AudioManager .bin &amp; Config Files (' + binFiles.length + ')</h2>' +
         binsHtml +
+        '<h2>AVB Runtime Binaries (' + runtimeFiles.length + '/' + SYSTEM_BINARIES.length + ' available)</h2>' +
+        runtimeHtml +
         '<h2>Engine Log (/run/asd20d-engine.log)</h2>' +
         '<pre id="eng">' + escapeHtml(engineLog) + '</pre>' +
         '<h2>AVB Diagnostics (/run/asd20d-avb-diag.txt)</h2>' +
@@ -442,11 +534,13 @@ WifiLogServer.prototype._handleRequest = function (req, res) {
     if (pathname === '/') {
         var addrInfo = this.resolveAddresses();
         var bins = collectConfigFiles({ fsMod: this.fsMod, pathHelper: this.pathHelper });
+        var runtimeBins = collectSystemBinaryFiles({ fsMod: this.fsMod, pathHelper: this.pathHelper });
         var html = buildHtml({
             addrs: addrInfo.all,
             engineLog: this.getEngineLog(),
             avbDiag: this.getAvbDiag(),
-            bins: bins
+            bins: bins,
+            runtimeBins: runtimeBins
         });
         return sendText(res, 200, html, 'text/html; charset=utf-8');
     }
@@ -472,6 +566,35 @@ WifiLogServer.prototype._handleRequest = function (req, res) {
             files: pubFiles,
             skipped: inv.skipped
         }, null, 2), 'application/json; charset=utf-8');
+    }
+    if (pathname === '/system-binaries.json') {
+        var runtimeInv = collectSystemBinaryFiles({ fsMod: this.fsMod, pathHelper: this.pathHelper });
+        var runtimePubFiles = [];
+        for (var ri = 0; ri < runtimeInv.files.length; ri++) {
+            var runtimeItem = runtimeInv.files[ri];
+            runtimePubFiles.push({ id: runtimeItem.id, origPath: runtimeItem.origPath, archivePath: runtimeItem.archivePath, size: runtimeItem.size });
+        }
+        return sendText(res, 200, JSON.stringify({
+            expected: SYSTEM_BINARIES.length,
+            count: runtimePubFiles.length,
+            totalBytes: runtimeInv.totalBytes,
+            files: runtimePubFiles,
+            skipped: runtimeInv.skipped
+        }, null, 2), 'application/json; charset=utf-8');
+    }
+    if (pathname === '/system-binaries.tar.gz') {
+        try {
+            var runtimeCol = collectSystemBinaryFiles({ fsMod: this.fsMod, pathHelper: this.pathHelper });
+            var runtimeGz = buildTarGz(runtimeCol, this.fsMod, {
+                title: 'ASD-20D AVB Runtime Binaries Archive',
+                maxTotalBytes: MAX_SYSTEM_TOTAL_BYTES
+            });
+            return sendBytes(res, 200, runtimeGz, 'application/gzip', {
+                'Content-Disposition': 'attachment; filename="asd20d-avb-runtime-binaries.tar.gz"'
+            });
+        } catch (runtimeError) {
+            return sendText(res, 500, 'Error building AVB runtime archive: ' + String(runtimeError && runtimeError.message ? runtimeError.message : runtimeError) + '\n');
+        }
     }
     if (pathname === '/bins.tar.gz') {
         try {
@@ -586,6 +709,7 @@ WifiLogServer.prototype.stop = function () {
 module.exports = {
     WifiLogServer: WifiLogServer,
     collectConfigFiles: collectConfigFiles,
+    collectSystemBinaryFiles: collectSystemBinaryFiles,
     buildTarGz: buildTarGz,
     ownAddresses: ownAddresses,
     privateAddress: privateAddress,

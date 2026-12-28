@@ -406,6 +406,7 @@ function buildHtml(data) {
     var ips = (data.addrs && data.addrs.length) ? data.addrs.join(', ') : FALLBACK_HOST;
     var engineLog = data.engineLog || '(empty)';
     var avbDiag = data.avbDiag || '(empty)';
+    var ramAvbTestLog = data.ramAvbTestLog || '';
     var bins = data.bins || { files: [], totalBytes: 0 };
     var binFiles = Array.isArray(bins.files) ? bins.files : [];
     var runtimeBins = data.runtimeBins || { files: [], skipped: [], totalBytes: 0 };
@@ -474,6 +475,7 @@ function buildHtml(data) {
         '<a class="btn" href="/engine.log">Engine Log</a>' +
         '<a class="btn" href="/avb.txt">AVB Diag</a>' +
         '<a class="btn" href="/probe.json">Probe JSON</a>' +
+        '<a class="btn" href="/ram-avb-test.log">Download RAM/AVB Test Log (' + (ramAvbTestLog ? 'ready' : 'not run') + ')</a>' +
         '<a class="btn" href="/bins.json">Bins JSON</a>' +
         '</div>' +
         '<h2>AudioManager .bin &amp; Config Files (' + binFiles.length + ')</h2>' +
@@ -484,6 +486,8 @@ function buildHtml(data) {
         '<pre id="eng">' + escapeHtml(engineLog) + '</pre>' +
         '<h2>AVB Diagnostics (/run/asd20d-avb-diag.txt)</h2>' +
         '<pre id="avb">' + escapeHtml(avbDiag) + '</pre>' +
+        '<h2>RAM / AVB Read-only Test</h2>' +
+        '<pre id="ramtest">' + escapeHtml(ramAvbTestLog || '(run AUDIO PROBE in ASD-20D to create this log)') + '</pre>' +
         '<textarea id="allbuf" style="position:fixed;left:-9999px;top:-9999px;">' + escapeHtml(combined) + '</textarea>' +
         '<script>function copyAll(){var t=document.getElementById("allbuf");t.select();try{document.execCommand("copy");alert("Copied to clipboard!");}catch(e){alert("Tap Download Full Bundle instead");}}</script>' +
         '</body></html>';
@@ -497,6 +501,7 @@ function WifiLogServer(opts) {
     this.getBundle = o.getBundle || function () { return Promise.resolve(''); };
     this.getEngineLog = o.getEngineLog || function () { return ''; };
     this.getAvbDiag = o.getAvbDiag || function () { return ''; };
+    this.getRamAvbTestLog = o.getRamAvbTestLog || function () { return ''; };
     this.getProbeJson = o.getProbeJson || function () { return '{}'; };
     this.pathHelper = typeof o.pathHelper === 'function' ? o.pathHelper : function (p) { return p; };
     this.fsMod = o.fsMod || fs;
@@ -542,6 +547,7 @@ WifiLogServer.prototype._handleRequest = function (req, res) {
             addrs: addrInfo.all,
             engineLog: this.getEngineLog(),
             avbDiag: this.getAvbDiag(),
+            ramAvbTestLog: this.getRamAvbTestLog(),
             bins: bins,
             runtimeBins: runtimeBins
         });
@@ -552,6 +558,13 @@ WifiLogServer.prototype._handleRequest = function (req, res) {
     }
     if (pathname === '/avb.txt') {
         return sendText(res, 200, String(this.getAvbDiag() || ''), 'text/plain; charset=utf-8');
+    }
+    if (pathname === '/ram-avb-test.log') {
+        var ramTestText = String(this.getRamAvbTestLog() || '');
+        if (!ramTestText) return sendText(res, 404, 'RAM / AVB test has not been run yet\\n');
+        return sendText(res, 200, ramTestText, 'text/plain; charset=utf-8', {
+            'Content-Disposition': 'attachment; filename="ram-avb-test.log"'
+        });
     }
     if (pathname === '/probe.json') {
         return sendText(res, 200, String(this.getProbeJson() || '{}'), 'application/json; charset=utf-8');

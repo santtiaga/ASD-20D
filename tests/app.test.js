@@ -276,6 +276,7 @@ function makeMockProbeRoot(baseDir) {
     wr('etc/mediaconfig/audio.cfg', 'cfg');
     wr('etc/alsa/conf.d/50-smartx.conf', 'pcm');
     wr('usr/share/alsa/alsa.conf.d/50-smartx.conf', 'pcm.smartx {\n type smartx\n}\n');
+    fs.appendFileSync(path.join(baseDir, 'usr/share/alsa/alsa.conf.d/50-smartx.conf'), 'pcm.avb = pcm.smartx\n');
     wr('run/asd20d-engine.log', 'asd20d-engine: dropped root: uid=65534 gid=917\nasd20d-engine: ready: 0.2.5\n');
     wr('proc/100/comm', 'AudioManager\n');
     wr('proc/101/comm', 'avb_streamhandl\n');
@@ -336,6 +337,9 @@ test('audio_probe.js read-only scan, 5.1/AVB detection, engine.log/smartx/AM bin
         assert.ok(report.ramAvbTest.locks.some((lock) => lock.path.includes('avb_MGU_GW_1_SINK')));
         assert.ok(report.ramAvbTest.processes.some((p) => p.comm === 'AVBSourceSinkController' && p.cmdline.includes('MGU')));
         assert.ok(report.ramAvbTest.logText.includes('NO ALSA PCM opened'));
+        assert.equal(report.ramAvbTest.alsa.avbAliasesSmartx, true);
+        assert.equal(report.ramAvbTest.alsaProc.activeHw.length, 1);
+        assert.ok(report.ramAvbTest.alsaProc.activeHw[0].hwParams.includes('channels: 8'));
         assert.equal(report.ramAvbTest.savedPath, path.join(tmpData, ramAvbTest.LOG_FILE));
         assert.ok(report.daemons.includes('AudioManager'));
         assert.ok(report.daemons.includes('avb_streamhandl'));

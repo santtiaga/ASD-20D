@@ -427,7 +427,7 @@ function buildHtml(data) {
             '<span class="isize ' + runtimeClass + '">' + escapeHtml(runtimeStatus) + '</span></div>';
     }
     runtimeHtml += '</div>';
-    var combined = '=== ENGINE LOG ===\n' + engineLog + '\n\n=== AVB DIAG ===\n' + avbDiag;
+    var combined = '=== ENGINE LOG ===\n' + engineLog + '\n\n=== AVB DIAG ===\n' + avbDiag + '\n\n=== RAM / AVB TEST ===\n' + ramAvbTestLog;
 
     var binsHtml = '';
     if (binFiles.length) {

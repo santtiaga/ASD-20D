@@ -755,7 +755,7 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         const avbConfigBytes = execFileSync('tar', ['-xOf', tmpArchive, 'usr/share/audiomanager/AVBConfig.bin']);
         assert.deepEqual(avbConfigBytes, ramGatewayFixtures[2][1]);
 
-        const missingStubPath = path.join(tmpRoot, runtimeFixtures[6][0]);
+        const missingStubPath = path.join(tmpRoot, runtimeFixtures[7][0]);
         fs.unlinkSync(missingStubPath);
         const partialRuntimeJson = await req('GET', '/system-binaries.json');
         const partialRuntimeInv = JSON.parse(partialRuntimeJson.body);

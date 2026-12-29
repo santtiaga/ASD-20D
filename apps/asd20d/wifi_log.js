@@ -561,9 +561,27 @@ function collectSystemBinaryFiles(opts) {
     }
     for (var jc = 0; jc < jackRoots.length; jc++) scanJackConfig(jackRoots[jc], '', 0);
 
-    // Read current unit state without starting/stopping services. Only units
-    // found by the bounded name filter above are queried.
-    unitNames.sort();
+    // Read current unit state without starting/stopping services. Prioritise
+    // JACK/AVB units and cap systemctl calls so archive generation stays bounded.
+    var unitSeen = {};
+    unitNames = unitNames.filter(function (name) {
+        if (unitSeen[name]) return false;
+        unitSeen[name] = true;
+        return true;
+    });
+    unitNames.sort(function (a, b) {
+        function priority(name) {
+            if (/^jack/i.test(name)) return 0;
+            if (/^avb/i.test(name)) return 1;
+            if (/^audiomanager/i.test(name)) return 2;
+            if (/^ias/i.test(name)) return 3;
+            if (/^dlt/i.test(name)) return 4;
+            return 5;
+        }
+        var pa = priority(a), pb = priority(b);
+        if (pa !== pb) return pa - pb;
+        return a < b ? -1 : (a > b ? 1 : 0);
+    });
     var systemdUnits = [];
     var execFile = o.execFileSync;
     if (typeof execFile !== 'function') {
@@ -573,6 +591,11 @@ function collectSystemBinaryFiles(opts) {
     for (var ui = 0; ui < unitNames.length; ui++) {
         var unitName = unitNames[ui];
         var unitRow = { unit: unitName, properties: {} };
+        if (ui >= 8) {
+            unitRow.error = 'query_limit';
+            systemdUnits.push(unitRow);
+            continue;
+        }
         if (typeof execFile !== 'function') {
             unitRow.error = 'execFileSync_unavailable';
             systemdUnits.push(unitRow);
@@ -583,7 +606,7 @@ function collectSystemBinaryFiles(opts) {
                 'show', '--no-pager',
                 '--property=Id,LoadState,ActiveState,SubState,MainPID,ExecMainStatus,FragmentPath,DropInPaths',
                 unitName
-            ], { encoding: 'utf8', timeout: 1500, maxBuffer: 32768, stdio: ['ignore', 'pipe', 'ignore'] });
+            ], { encoding: 'utf8', timeout: 500, maxBuffer: 32768, stdio: ['ignore', 'pipe', 'ignore'] });
             var showLines = String(show || '').split(/\r?\n/);
             for (var sl = 0; sl < showLines.length; sl++) {
                 var eq = showLines[sl].indexOf('=');
@@ -623,7 +646,7 @@ function collectSystemBinaryFiles(opts) {
                 scanDlt(root, dltRel, depth + 1);
                 continue;
             }
-            if (!dltStat.isFile || !dltStat.isFile() || !/\.(dlt|dltlog|log|txt)$/i.test(dltName)) continue;
+            if (!dltStat.isFile || !dltStat.isFile() || !/(avb|ias|jack|audio|smartx|audiomanager|mgu)/i.test(dltName) || !/\.(dlt|dltlog|log|txt)$/i.test(dltName)) continue;
             if (dltStat.size > 2 * 1024 * 1024) {
                 skipped.push({ id: 'system/' + dltPath.replace(/^\/+/, ''), origPath: dltPath, size: dltStat.size, reason: 'dlt_file_too_large' });
                 continue;
@@ -967,7 +990,7 @@ WifiLogServer.prototype._handleRequest = function (req, res) {
         }, null, 2), 'application/json; charset=utf-8');
     }
     if (pathname === '/system-binaries.json') {
-        var runtimeInv = collectSystemBinaryFiles({ fsMod: this.fsMod, pathHelper: this.pathHelper });
+        var runtimeInv = collectSystemBinaryFiles({ fsMod: this.fsMod, pathHelper: this.pathHelper, execFileSync: this.execFileSync });
         var runtimePubFiles = [];
         for (var ri = 0; ri < runtimeInv.files.length; ri++) {
             var runtimeItem = runtimeInv.files[ri];
@@ -984,7 +1007,7 @@ WifiLogServer.prototype._handleRequest = function (req, res) {
     }
     if (pathname === '/system-binaries.tar.gz') {
         try {
-            var runtimeCol = collectSystemBinaryFiles({ fsMod: this.fsMod, pathHelper: this.pathHelper });
+            var runtimeCol = collectSystemBinaryFiles({ fsMod: this.fsMod, pathHelper: this.pathHelper, execFileSync: this.execFileSync });
             var runtimeGz = buildTarGz(runtimeCol, this.fsMod, {
                 title: 'ASD-20D AVB Runtime + RAM Gateway Files Archive',
                 maxTotalBytes: MAX_SYSTEM_TOTAL_BYTES

@@ -720,7 +720,7 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         assert.equal(runtimeInv.expected, 13);
         assert.equal(runtimeInv.count, 21);
         assert.equal(runtimeInv.skipped.length, 0);
-        assert.deepEqual(runtimeInv.files.map((f) => f.archivePath).sort(), runtimeFixtures.concat(ramGatewayFixtures).map((f) => f[0]).concat(['usr/share/commonapi/avb_control.fidl', 'usr/share/commonapi/avb_control.fdepl', 'etc/systemd/system/jackd.service']).sort());
+        assert.deepEqual(runtimeInv.files.map((f) => f.archivePath).sort(), runtimeFixtures.concat(ramGatewayFixtures).map((f) => f[0]).concat(['usr/share/commonapi/avb_control.fidl', 'usr/share/commonapi/avb_control.fdepl', 'etc/systemd/system/jackd.service', 'proc/4242/comm.txt', 'proc/4242/cmdline.txt', 'proc/4242/status.txt', 'proc/4242/maps.txt']).sort());
 
         const oneBin = await req('GET', '/bin/audiomanager/SmartXMGU.bin');
         assert.equal(oneBin.status, 200);

@@ -1,6 +1,6 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// Binary Unix-socket client for native asd20d-engine v0.3.0 (Node 8 / ES2017 compatible).
+// Binary Unix-socket client for native asd20d-engine v0.3.1 (Node 8 / ES2017 compatible).
 const net = require('net');
 
 const DEFAULT_SOCKET = '/run/asd20d/engine.sock';

@@ -499,9 +499,17 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
     const double block_s = (double)block_frames / (double)(rate ? rate : ASD20D_OVERLAY_RATE);
 
     unsigned long rate_u = rate ? (unsigned long)rate : (unsigned long)ASD20D_OVERLAY_RATE;
-    unsigned long target_fill = (rate_u * 36ul) / 1000ul; /* ~36 ms cushion */
-    if (per_frames > 0 && per_frames * 2ul + block_frames > target_fill) {
-        target_fill = per_frames * 2ul + block_frames;
+    unsigned long target_fill;
+    if (per_frames > 0) {
+        if (rate_u <= 24000ul) {
+            /* Overlay 24 kHz (per=128, buf=512): ~10.7 ms instead of 18.7 ms */
+            target_fill = per_frames + block_frames;
+        } else {
+            /* SmartX/AVB 48 kHz (per=1024, buf=3072): ~32.0 ms instead of 48.0 ms */
+            target_fill = per_frames + block_frames * 2ul;
+        }
+    } else {
+        target_fill = (rate_u * 24ul) / 1000ul;
     }
     if (buf_frames > 0) {
         unsigned long cap = (buf_frames > block_frames) ? (buf_frames - block_frames / 2ul) : buf_frames;

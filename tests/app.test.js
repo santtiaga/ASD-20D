@@ -628,12 +628,17 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         ['usr/bin/AudioManager', Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x01])],
         ['usr/bin/AVBSourceSinkController', Buffer.from('AVBSourceSinkController')],
         ['usr/bin/avb_streamhandler_app_someip', Buffer.from('avb_streamhandler_app_someip')],
+        ['usr/bin/AlsaRoutingAdapters', Buffer.from('AlsaRoutingAdapters')],
         ['usr/bin/jackd', Buffer.from('jackd')],
         ['usr/lib/audiomanager/control/libPluginControlInterfaceBMW.so', Buffer.from('libPluginControlInterfaceBMW')],
         ['usr/lib/pluginias-media_transport-avb_configuration_bmw_mgu_harman.so', Buffer.from('avb_configuration_bmw_mgu_harman')],
+        ['usr/lib/pluginias-media_transport-avb_configuration_bmw_mgu.so_withclasschanges', Buffer.from('avb_configuration_withclasschanges')],
         ['usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so', Buffer.from('avb_control_proxy')],
         ['usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so', Buffer.from('avb_control_stub')],
-        ['usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so.3.1.12-1.3', Buffer.from('versioned_avb_control_proxy')]
+        ['usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so.3.1.12-1.3', Buffer.from('versioned_avb_control_proxy')],
+        ['usr/lib/libCommonAPI.so.3.1.12', Buffer.from('libCommonAPI')],
+        ['usr/lib/libvsomeip.so.2.10.21', Buffer.from('libvsomeip')],
+        ['usr/lib/libias-audio-common.so.3', Buffer.from('libias-audio-common')]
     ];
     const ramGatewayFixtures = [
         ['usr/share/audiomanager/DOMAIN_RAM.bin', Buffer.from('DOMAIN_RAM: RAM_GW_Out_1 RAM_GW_Out_2 RAM_GW_Out_3 RAM_GW_Out_4')],
@@ -642,20 +647,52 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         ['usr/share/audiomanager/DOMAIN_AVB.bin', Buffer.from('DOMAIN_AVB: AVB_RAM_GW_1 AVB_RAM_GW_2 AVB_RAM_GW_3 AVB_RAM_GW_4')],
         ['usr/share/audiomanager/AVBConfig.bin', Buffer.from('AVBConfig: AVB_RAM_GW_1_SOURCE AVB_RAM_GW_2_SOURCE AVB_RAM_GW_3_SOURCE AVB_RAM_GW_4_SOURCE')]
     ];
+    const extraDiscoveredFixtures = [
+        ['usr/share/commonapi/avb_control.fidl', 'package test; interface AvbControl {}'],
+        ['usr/share/commonapi/avb_control.fdepl', 'define deployment for test.AvbControl'],
+        ['etc/systemd/system/jackd.service', '[Unit]\nDescription=JACK daemon\n'],
+        ['etc/systemd/system/avb-streamhandler.service', '[Unit]\nDescription=AVB StreamHandler\n'],
+        ['etc/systemd/system/avb-streamhandler.service.d/override.conf', '[Service]\nEnvironment=TEST=1\n'],
+        ['etc/vsomeip/vsomeip.json', '{"unicast":"127.0.0.1"}\n'],
+        ['etc/dbus-1/system.d/audiomanager.conf', '<busconfig/>\n']
+    ];
+    // Over 600 decoy files sorting before libcom.intel.* / libCommonAPI* / libvsomeip* / pluginias-*
+    for (let di = 0; di <= 610; di++) {
+        wr('usr/lib/libaaa_' + String(di).padStart(3, '0') + '.so', 'decoy');
+    }
     for (const fixture of ramGatewayFixtures) wr(fixture[0], fixture[1]);
     for (const fixture of runtimeFixtures) wr(fixture[0], fixture[1]);
+    for (const fixture of extraDiscoveredFixtures) wr(fixture[0], fixture[1]);
+    fs.symlinkSync('libCommonAPI.so.3.1.12', path.join(tmpRoot, 'usr/lib/libCommonAPI.so'));
     wr('etc/passwd', 'root:x:0:0:root:/root:/bin/sh\n');
-    wr('proc/4242/comm', 'avb_streamhandler_app_someip\n');
+    wr('proc/4242/comm', 'avb_streamhandl\n');
     wr('proc/4242/cmdline', '/usr/bin/avb_streamhandler_app_someip\0--target\0Harman_MGU_B1\0');
-    wr('proc/4242/status', 'Name:\\tavb_streamhandler_app_someip\\nPid:\\t4242\\n');
-    wr('proc/4242/maps', '1000-2000 r-xp 00000000 08:01 123 /usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so.3.1.12-1.3\\n');
-    wr('usr/share/commonapi/avb_control.fidl', 'package test; interface AvbControl {}');
-    wr('usr/share/commonapi/avb_control.fdepl', 'define deployment for test.AvbControl');
-    wr('etc/systemd/system/jackd.service', '[Unit]\nDescription=JACK daemon\n');
+    wr('proc/4242/status', 'Name:\tavb_streamhandl\nPid:\t4242\n');
+    wr('proc/4242/maps', '1000-2000 r-xp 00000000 08:01 123 /usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so.3.1.12-1.3\n');
+    wr('proc/4243/comm', 'AVBSourceSinkCo\n');
+    wr('proc/4243/cmdline', '/usr/bin/AVBSourceSinkController\0-S\0MGU\0');
+    wr('proc/4244/comm', 'AlsaRoutingAdap\n');
+    wr('proc/4244/cmdline', '/usr/bin/AlsaRoutingAdapters\0-s\0');
+    const expectedProcEntries = [
+        'proc/4242/comm.txt', 'proc/4242/cmdline.txt', 'proc/4242/status.txt', 'proc/4242/maps.txt',
+        'proc/4243/comm.txt', 'proc/4243/cmdline.txt',
+        'proc/4244/comm.txt', 'proc/4244/cmdline.txt'
+    ];
+    const expectedRuntimeEntries = runtimeFixtures.concat(ramGatewayFixtures)
+        .map((f) => f[0])
+        .concat(extraDiscoveredFixtures.map((f) => f[0]))
+        .concat([
+            'usr/share/audiomanager/SmartXMGU.bin',
+            'usr/share/audiomanager/AVBSourceSinkMGU.bin',
+            'etc/mediaconfig/mediaapp_config_hu.xml',
+            'usr/share/alsa/alsa.conf.d/50-smartx.conf'
+        ])
+        .concat(expectedProcEntries)
+        .sort();
     const srv = new wifiLog.WifiLogServer({
         port: 0,
         host: '127.0.0.1',
-        getEngineLog: () => 'asd20d-engine: ready: 0.3.0\n',
+        getEngineLog: () => 'asd20d-engine: ready: 0.3.1\n',
         getAvbDiag: () => '=== ALSA PLUGINS ===\nlibasound_module_pcm_smartx.so\n',
         getRamAvbTestLog: () => '=== ASD-20D RAM / AVB READ-ONLY TEST ===\nTEST READY\n',
         getProbeJson: () => '{"ok":true}',
@@ -698,7 +735,7 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         assert.ok(bdl.body.includes('fresh=true'));
         const elog = await req('GET', '/engine.log');
         assert.equal(elog.status, 200);
-        assert.ok(elog.body.includes('ready: 0.3.0'));
+        assert.ok(elog.body.includes('ready: 0.3.1'));
         const avb = await req('GET', '/avb.txt');
         assert.equal(avb.status, 200);
         assert.ok(avb.body.includes('ALSA PLUGINS'));
@@ -713,13 +750,18 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         const binsJson = await req('GET', '/bins.json');
         assert.equal(binsJson.status, 200);
         const inv = JSON.parse(binsJson.body);
-        assert.equal(inv.count, 4);
+        assert.equal(inv.count, 9);
         assert.deepEqual(
             inv.files.map((f) => f.id).sort(),
             [
                 'alsa/50-smartx.conf',
+                'audiomanager/AVBConfig.bin',
                 'audiomanager/AVBSourceSinkMGU.bin',
+                'audiomanager/DOMAIN_AVB.bin',
+                'audiomanager/DOMAIN_MGU.bin',
+                'audiomanager/DOMAIN_RAM.bin',
                 'audiomanager/SmartXMGU.bin',
+                'audiomanager/logInfo.bin',
                 'mediaconfig/mediaapp_config_hu.xml'
             ]
         );
@@ -728,10 +770,14 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         const runtimeJson = await req('GET', '/system-binaries.json');
         assert.equal(runtimeJson.status, 200);
         const runtimeInv = JSON.parse(runtimeJson.body);
-        assert.equal(runtimeInv.expected, 13);
-        assert.equal(runtimeInv.count, 21);
-        assert.equal(runtimeInv.skipped.length, 0);
-        assert.deepEqual(runtimeInv.files.map((f) => f.archivePath).sort(), runtimeFixtures.concat(ramGatewayFixtures).map((f) => f[0]).concat(['usr/share/commonapi/avb_control.fidl', 'usr/share/commonapi/avb_control.fdepl', 'etc/systemd/system/jackd.service', 'proc/4242/comm.txt', 'proc/4242/cmdline.txt', 'proc/4242/status.txt', 'proc/4242/maps.txt']).sort());
+        assert.equal(runtimeInv.expected, 32);
+        assert.equal(runtimeInv.maxTotalBytes, 128 * 1024 * 1024);
+        assert.equal(runtimeInv.count, expectedRuntimeEntries.length);
+        assert.deepEqual(runtimeInv.files.map((f) => f.archivePath).sort(), expectedRuntimeEntries);
+        assert.equal(runtimeInv.files.some((f) => f.archivePath.includes('passwd')), false);
+        assert.equal(runtimeInv.files.some((f) => f.archivePath.includes('libaaa_')), false);
+        assert.equal(runtimeInv.files.some((f) => f.archivePath === 'usr/lib/libCommonAPI.so'), false);
+        assert.ok(runtimeInv.symlinks.some((s) => s.path === '/usr/lib/libCommonAPI.so' && s.target === 'libCommonAPI.so.3.1.12'));
 
         const oneBin = await req('GET', '/bin/audiomanager/SmartXMGU.bin');
         assert.equal(oneBin.status, 200);
@@ -754,8 +800,13 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         const entries = listOut.trim().split('\n').sort();
         assert.deepEqual(entries, [
             'alsa/50-smartx.conf',
+            'audiomanager/AVBConfig.bin',
             'audiomanager/AVBSourceSinkMGU.bin',
+            'audiomanager/DOMAIN_AVB.bin',
+            'audiomanager/DOMAIN_MGU.bin',
+            'audiomanager/DOMAIN_RAM.bin',
             'audiomanager/SmartXMGU.bin',
+            'audiomanager/logInfo.bin',
             'manifest.txt',
             'mediaconfig/mediaapp_config_hu.xml'
         ]);
@@ -768,27 +819,40 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         const runtimeListOut = execFileSync('tar', ['-tzf', tmpArchive], { encoding: 'utf8' });
         const runtimeEntries = runtimeListOut.trim().split('\n').sort();
         assert.ok(runtimeEntries.includes('usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so.3.1.12-1.3'));
+        assert.ok(runtimeEntries.includes('usr/lib/pluginias-media_transport-avb_configuration_bmw_mgu.so_withclasschanges'));
+        assert.ok(runtimeEntries.includes('usr/lib/libCommonAPI.so.3.1.12'));
+        assert.ok(runtimeEntries.includes('usr/lib/libvsomeip.so.2.10.21'));
+        assert.ok(runtimeEntries.includes('usr/lib/libias-audio-common.so.3'));
         assert.ok(runtimeEntries.includes('usr/share/audiomanager/DOMAIN_MGU.bin'));
         assert.ok(runtimeEntries.includes('usr/share/audiomanager/logInfo.bin'));
+        assert.ok(runtimeEntries.includes('etc/vsomeip/vsomeip.json'));
+        assert.ok(runtimeEntries.includes('etc/systemd/system/avb-streamhandler.service.d/override.conf'));
+        assert.ok(runtimeEntries.includes('etc/dbus-1/system.d/audiomanager.conf'));
         assert.ok(runtimeEntries.includes('proc/4242/maps.txt'));
+        assert.ok(runtimeEntries.includes('proc/4243/comm.txt'));
+        assert.ok(runtimeEntries.includes('proc/4244/comm.txt'));
+        assert.equal(runtimeEntries.includes('etc/passwd'), false);
+        assert.equal(runtimeEntries.includes('usr/lib/libCommonAPI.so'), false);
         const runtimeManifest = execFileSync('tar', ['-xOzf', tmpArchive, 'manifest.txt'], { encoding: 'utf8' });
         assert.match(runtimeManifest, /sha256=[a-f0-9]{64}/);
-        assert.deepEqual(runtimeEntries, runtimeFixtures.concat(ramGatewayFixtures).map((f) => f[0]).concat(['usr/share/commonapi/avb_control.fidl', 'usr/share/commonapi/avb_control.fdepl', 'etc/systemd/system/jackd.service', 'proc/4242/comm.txt', 'proc/4242/cmdline.txt', 'proc/4242/status.txt', 'proc/4242/maps.txt', 'manifest.txt']).sort());
+        assert.ok(runtimeManifest.includes('=== SYMLINKS ==='));
+        assert.ok(runtimeManifest.includes('/usr/lib/libCommonAPI.so -> libCommonAPI.so.3.1.12'));
+        assert.deepEqual(runtimeEntries, expectedRuntimeEntries.concat(['manifest.txt']).sort());
         const audioManagerBytes = execFileSync('tar', ['-xOf', tmpArchive, 'usr/bin/AudioManager']);
         assert.deepEqual(audioManagerBytes, runtimeFixtures[0][1]);
         const domainRamBytes = execFileSync('tar', ['-xOf', tmpArchive, 'usr/share/audiomanager/DOMAIN_RAM.bin']);
         assert.deepEqual(domainRamBytes, ramGatewayFixtures[0][1]);
         const domainAvbBytes = execFileSync('tar', ['-xOf', tmpArchive, 'usr/share/audiomanager/DOMAIN_AVB.bin']);
-        assert.deepEqual(domainAvbBytes, ramGatewayFixtures[1][1]);
+        assert.deepEqual(domainAvbBytes, ramGatewayFixtures[3][1]);
         const avbConfigBytes = execFileSync('tar', ['-xOf', tmpArchive, 'usr/share/audiomanager/AVBConfig.bin']);
-        assert.deepEqual(avbConfigBytes, ramGatewayFixtures[2][1]);
+        assert.deepEqual(avbConfigBytes, ramGatewayFixtures[4][1]);
 
-        const missingStubPath = path.join(tmpRoot, runtimeFixtures[7][0]);
+        const missingStubPath = path.join(tmpRoot, 'usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so');
         fs.unlinkSync(missingStubPath);
         const partialRuntimeJson = await req('GET', '/system-binaries.json');
         const partialRuntimeInv = JSON.parse(partialRuntimeJson.body);
-        assert.equal(partialRuntimeInv.expected, 11);
-        assert.equal(partialRuntimeInv.count, 13);
+        assert.equal(partialRuntimeInv.expected, 32);
+        assert.equal(partialRuntimeInv.count, expectedRuntimeEntries.length - 1);
         assert.ok(partialRuntimeInv.skipped.some((f) => f.origPath === '/usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so' && f.reason === 'not_found'));
 
         const bad = await req('POST', '/');
@@ -799,18 +863,18 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     }
 });
 
-test('mgu-repo.json v0.3.0 schema: 1 integrity, app v0.3.0, on-car oap-sdk build, and renderd tools', () => {
+test('mgu-repo.json v0.3.5 schema: 1 integrity, app v0.3.5, engine v0.3.1, on-car oap-sdk build, and renderd tools', () => {
     const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
     const appJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
     assert.equal(repo.schema, 1);
-    assert.equal(appJson.version, '0.3.0');
-    assert.equal(appJson.requires['asd20d-engine'], '0.3.0');
+    assert.equal(appJson.version, '0.3.5');
+    assert.equal(appJson.requires['asd20d-engine'], '0.3.1');
     const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
     const appComp = repo.components.find((c) => c.id === 'asd20d');
     assert.ok(engineComp && appComp);
-    assert.equal(engineComp.version, '0.3.0');
+    assert.equal(engineComp.version, '0.3.1');
     assert.equal(appComp.requires['mgu-deploy'], '0.6.1');
-    assert.equal(appComp.requires['asd20d-engine'], '0.3.0');
+    assert.equal(appComp.requires['asd20d-engine'], '0.3.1');
     assert.equal(appComp.requires['idrive7-renderd'], '2.1.19');
     assert.equal(appComp.requires['mgu-inputgate'], '1.1.0');
     assert.equal(appComp.build.python, 'kit/tools/build.py');
@@ -832,7 +896,7 @@ test('asd20d-engine systemd unit, component.json, postInstall, fw helper, and EL
     assert.ok(svc.includes('ExecStart=/var/opt/asd20d-engine/current/asd20d-engine --log /run/asd20d-engine.log'));
     assert.ok(svc.includes('StartLimitIntervalSec=0'));
     const comp = JSON.parse(fs.readFileSync(path.join(ROOT, 'native', 'asd20d-engine', 'prebuilt', 'component.json'), 'utf8'));
-    assert.equal(comp.version, '0.3.0');
+    assert.equal(comp.version, '0.3.1');
     assert.notEqual(comp.keepRunning, true, 'component.json must not set keepRunning: true');
     assert.ok(Array.isArray(comp.postInstall) && comp.postInstall.includes('asd20d-engine-postinstall.sh'));
     assert.ok(Array.isArray(comp.files) && comp.files.some((f) => f.path === 'asd20d-fw.sh'));

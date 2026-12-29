@@ -1,6 +1,6 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// Node test suite for ASD-20D v0.2.2:
+// Node test suite for ASD-20D v0.3.3:
 //   - client.js 48B/32B binary protocol + 4-stem meters + predictive flags2
 //   - signals_bus.js exact BMW SOME/IP decoders + PedalGuard jump rejection
 //   - route.js OAPGenericOverlay + CarLifeMedia (refuses busy front sink) + prompt detect
@@ -284,6 +284,11 @@ function makeMockProbeRoot(baseDir) {
     wr('proc/103/comm', 'AVBSourceSinkController\n');
     wr('proc/103/cmdline', '/usr/bin/AVBSourceSinkController\0-p\0/usr/share/audiomanager/AVBSourceSinkMGU.bin\0-S\0MGU\0');
     wr('proc/101/cmdline', '/usr/bin/avb_streamhandler_app_someip\0--target\0Harman_MGU_B1\0');
+    wr('proc/101/status', 'Name:\\tavb_streamhandl\nState:\\tS (sleeping)\nPid:\\t101\nPPid:\\t1\nUid:\\t0 0 0 0\nThreads:\\t4\n');
+    wr('proc/101/maps', '7f000000-7f001000 r-xp 00000000 08:01 123 /usr/bin/avb_streamhandler_app_someip\n7f010000-7f011000 r-xp 00000000 08:01 124 /usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so.3.1.12-1.3\n');
+    wr('proc/103/status', 'Name:\\tAVBSourceSinkControl\nState:\\tS (sleeping)\nPid:\\t103\nPPid:\\t1\nThreads:\\t2\n');
+    wr('proc/103/maps', '7f020000-7f021000 r-xp 00000000 08:01 125 /usr/lib/libias-avb-control.so\n');
+    fs.symlinkSync('/usr/bin/avb_streamhandler_app_someip', path.join(tmpRoot, 'proc/101/exe'));
     wr('run/smartx/avb_MGU_GW_1_SINK_CF_48_MULTICHANNEL_p.lock', 'lock');
     var lockInode = fs.statSync(path.join(baseDir, 'run/smartx/avb_MGU_GW_1_SINK_CF_48_MULTICHANNEL_p.lock')).ino;
     wr('proc/locks', '1: POSIX ADVISORY WRITE 102 00:1f:' + lockInode + ' 0 EOF\n');
@@ -630,6 +635,12 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     ];
     for (const fixture of ramGatewayFixtures) wr(fixture[0], fixture[1]);
     for (const fixture of runtimeFixtures) wr(fixture[0], fixture[1]);
+    const versionedProxyPath = 'usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so.3.1.12-1.3';
+    wr(versionedProxyPath, Buffer.from('versioned_avb_control_proxy'));
+    const versionedProxyLink = path.join(tmpRoot, 'usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so.3');
+    fs.symlinkSync(path.basename(versionedProxyPath), versionedProxyLink);
+    wr('etc/ias/avb-streamhandler.conf', 'local.jack.clientname=AVB Jack Interface\nlocal.jack.samplerate=48000\nlocal.jack.ringbuffer=8\nlocal.jack.framelength=256\nignored.password=do-not-export\n');
+    wr('var/log/dlt/avb-streamhandler.dlt', 'DLT|AVB stream handler|JACK interface initialised\n');
     wr('etc/passwd', 'root:x:0:0:root:/root:/bin/sh\n');
     wr('usr/share/commonapi/avb_control.fidl', 'package test; interface AvbControl {}');
     wr('usr/share/commonapi/avb_control.fdepl', 'define deployment for test.AvbControl');
@@ -641,6 +652,11 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         getAvbDiag: () => '=== ALSA PLUGINS ===\nlibasound_module_pcm_smartx.so\n',
         getRamAvbTestLog: () => '=== ASD-20D RAM / AVB READ-ONLY TEST ===\nTEST READY\n',
         getProbeJson: () => '{"ok":true}',
+        execFileSync: (command, args) => {
+            assert.equal(command, 'systemctl');
+            assert.equal(args[0], 'show');
+            return 'Id=jackd.service\nLoadState=loaded\nActiveState=active\nSubState=running\nMainPID=101\n';
+        },
         getBundle: (fresh) => Promise.resolve('BUNDLE fresh=' + fresh + ' READY AVB PROBE'),
         pathHelper: (absPath) => path.join(tmpRoot, String(absPath).replace(/^\/+/, ''))
     });
@@ -709,9 +725,20 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         assert.equal(runtimeJson.status, 200);
         const runtimeInv = JSON.parse(runtimeJson.body);
         assert.equal(runtimeInv.expected, 11);
-        assert.equal(runtimeInv.count, 14);
+        assert.ok(runtimeInv.count >= 20, 'expected runtime binaries plus generated diagnostic reports');
         assert.equal(runtimeInv.skipped.length, 0);
-        assert.deepEqual(runtimeInv.files.map((f) => f.archivePath).sort(), runtimeFixtures.concat(ramGatewayFixtures).map((f) => f[0]).concat(['usr/share/commonapi/avb_control.fidl', 'usr/share/commonapi/avb_control.fdepl', 'etc/systemd/system/jackd.service']).sort());
+        assert.deepEqual(runtimeInv.files.map((f) => f.archivePath).sort(), runtimeFixtures.concat(ramGatewayFixtures).map((f) => f[0]).concat([
+            'usr/share/commonapi/avb_control.fidl', 'usr/share/commonapi/avb_control.fdepl',
+            'etc/systemd/system/jackd.service', versionedProxyPath, 'var/log/dlt/avb-streamhandler.dlt',
+            'runtime/processes.json', 'runtime/systemd-units.json', 'runtime/jack-config.json',
+            'runtime/library-links.json', 'runtime/dlt-index.json'
+        ]).sort());
+        assert.equal(runtimeInv.diagnostics.processCount, 2);
+        assert.ok(runtimeInv.diagnostics.processes.some((p) => p.comm === 'avb_streamhandl' && p.loadedLibraries.some((m) => m.includes('libcom.intel.ias.media_transport.avb_control.proxy.someip.so.3.1.12-1.3'))));
+        assert.ok(runtimeInv.diagnostics.systemdUnits.some((u) => u.unit === 'jackd.service' && u.properties.ActiveState === 'active'));
+        assert.ok(runtimeInv.diagnostics.jackConfigMatches.some((c) => c.entries.some((line) => line.includes('local.jack.samplerate=48000'))));
+        assert.ok(runtimeInv.diagnostics.dltFiles.some((f) => f.archivePath === 'var/log/dlt/avb-streamhandler.dlt'));
+        assert.ok(runtimeInv.diagnostics.libraryLinks.some((link) => link.path.endsWith('.so.3') && link.status === 'resolved'));
 
         const oneBin = await req('GET', '/bin/audiomanager/SmartXMGU.bin');
         assert.equal(oneBin.status, 200);
@@ -747,7 +774,12 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         fs.writeFileSync(tmpArchive, runtimeGzResp.raw);
         const runtimeListOut = execFileSync('tar', ['-tzf', tmpArchive], { encoding: 'utf8' });
         const runtimeEntries = runtimeListOut.trim().split('\n').sort();
-        assert.deepEqual(runtimeEntries, runtimeFixtures.concat(ramGatewayFixtures).map((f) => f[0]).concat(['usr/share/commonapi/avb_control.fidl', 'usr/share/commonapi/avb_control.fdepl', 'etc/systemd/system/jackd.service', 'manifest.txt']).sort());
+        assert.deepEqual(runtimeEntries, runtimeFixtures.concat(ramGatewayFixtures).map((f) => f[0]).concat([
+            'usr/share/commonapi/avb_control.fidl', 'usr/share/commonapi/avb_control.fdepl',
+            'etc/systemd/system/jackd.service', versionedProxyPath, 'var/log/dlt/avb-streamhandler.dlt',
+            'runtime/processes.json', 'runtime/systemd-units.json', 'runtime/jack-config.json',
+            'runtime/library-links.json', 'runtime/dlt-index.json', 'manifest.txt'
+        ]).sort());
         const audioManagerBytes = execFileSync('tar', ['-xOf', tmpArchive, 'usr/bin/AudioManager']);
         assert.deepEqual(audioManagerBytes, runtimeFixtures[0][1]);
         const domainRamBytes = execFileSync('tar', ['-xOf', tmpArchive, 'usr/share/audiomanager/DOMAIN_RAM.bin']);
@@ -762,7 +794,7 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         const partialRuntimeJson = await req('GET', '/system-binaries.json');
         const partialRuntimeInv = JSON.parse(partialRuntimeJson.body);
         assert.equal(partialRuntimeInv.expected, 11);
-        assert.equal(partialRuntimeInv.count, 13);
+        assert.equal(partialRuntimeInv.count, runtimeInv.count - 1);
         assert.ok(partialRuntimeInv.skipped.some((f) => f.origPath === '/usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so' && f.reason === 'not_found'));
 
         const bad = await req('POST', '/');
@@ -773,11 +805,11 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     }
 });
 
-test('mgu-repo.json v0.3.0 schema: 1 integrity, app v0.3.0, on-car oap-sdk build, and renderd tools', () => {
+test('mgu-repo.json schema: 1 integrity, app v0.3.3, on-car oap-sdk build, and renderd tools', () => {
     const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
     const appJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
     assert.equal(repo.schema, 1);
-    assert.equal(appJson.version, '0.3.0');
+    assert.equal(appJson.version, '0.3.3');
     assert.equal(appJson.requires['asd20d-engine'], '0.3.0');
     const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
     const appComp = repo.components.find((c) => c.id === 'asd20d');

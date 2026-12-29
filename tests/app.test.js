@@ -617,6 +617,7 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         ['usr/bin/AudioManager', Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x01])],
         ['usr/bin/AVBSourceSinkController', Buffer.from('AVBSourceSinkController')],
         ['usr/bin/avb_streamhandler_app_someip', Buffer.from('avb_streamhandler_app_someip')],
+        ['usr/bin/jackd', Buffer.from('jackd')],
         ['usr/lib/audiomanager/control/libPluginControlInterfaceBMW.so', Buffer.from('libPluginControlInterfaceBMW')],
         ['usr/lib/pluginias-media_transport-avb_configuration_bmw_mgu_harman.so', Buffer.from('avb_configuration_bmw_mgu_harman')],
         ['usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so', Buffer.from('avb_control_proxy')],
@@ -630,7 +631,9 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     for (const fixture of ramGatewayFixtures) wr(fixture[0], fixture[1]);
     for (const fixture of runtimeFixtures) wr(fixture[0], fixture[1]);
     wr('etc/passwd', 'root:x:0:0:root:/root:/bin/sh\n');
-
+    wr('usr/share/commonapi/avb_control.fidl', 'package test; interface AvbControl {}');
+    wr('usr/share/commonapi/avb_control.fdepl', 'define deployment for test.AvbControl');
+    wr('etc/systemd/system/jackd.service', '[Unit]\nDescription=JACK daemon\n');
     const srv = new wifiLog.WifiLogServer({
         port: 0,
         host: '127.0.0.1',
@@ -666,6 +669,7 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         assert.ok(home.body.includes('/system-binaries.tar.gz'));
         assert.ok(home.body.includes('/usr/bin/AudioManager'));
         assert.ok(home.body.includes('/usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so'));
+        assert.ok(home.body.includes('/usr/bin/jackd'));
         assert.ok(home.body.includes('/ram-avb-test.log'));
 
         const bdl = await req('GET', '/bundle.txt?fresh=1');
@@ -704,10 +708,10 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         const runtimeJson = await req('GET', '/system-binaries.json');
         assert.equal(runtimeJson.status, 200);
         const runtimeInv = JSON.parse(runtimeJson.body);
-        assert.equal(runtimeInv.expected, 10);
-        assert.equal(runtimeInv.count, 10);
+        assert.equal(runtimeInv.expected, 11);
+        assert.equal(runtimeInv.count, 14);
         assert.equal(runtimeInv.skipped.length, 0);
-        assert.deepEqual(runtimeInv.files.map((f) => f.archivePath).sort(), runtimeFixtures.concat(ramGatewayFixtures).map((f) => f[0]).sort());
+        assert.deepEqual(runtimeInv.files.map((f) => f.archivePath).sort(), runtimeFixtures.concat(ramGatewayFixtures).map((f) => f[0]).concat(['usr/share/commonapi/avb_control.fidl', 'usr/share/commonapi/avb_control.fdepl', 'etc/systemd/system/jackd.service']).sort());
 
         const oneBin = await req('GET', '/bin/audiomanager/SmartXMGU.bin');
         assert.equal(oneBin.status, 200);
@@ -743,7 +747,7 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         fs.writeFileSync(tmpArchive, runtimeGzResp.raw);
         const runtimeListOut = execFileSync('tar', ['-tzf', tmpArchive], { encoding: 'utf8' });
         const runtimeEntries = runtimeListOut.trim().split('\n').sort();
-        assert.deepEqual(runtimeEntries, runtimeFixtures.concat(ramGatewayFixtures).map((f) => f[0]).concat(['manifest.txt']).sort());
+        assert.deepEqual(runtimeEntries, runtimeFixtures.concat(ramGatewayFixtures).map((f) => f[0]).concat(['usr/share/commonapi/avb_control.fidl', 'usr/share/commonapi/avb_control.fdepl', 'etc/systemd/system/jackd.service', 'manifest.txt']).sort());
         const audioManagerBytes = execFileSync('tar', ['-xOf', tmpArchive, 'usr/bin/AudioManager']);
         assert.deepEqual(audioManagerBytes, runtimeFixtures[0][1]);
         const domainRamBytes = execFileSync('tar', ['-xOf', tmpArchive, 'usr/share/audiomanager/DOMAIN_RAM.bin']);
@@ -753,12 +757,12 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         const avbConfigBytes = execFileSync('tar', ['-xOf', tmpArchive, 'usr/share/audiomanager/AVBConfig.bin']);
         assert.deepEqual(avbConfigBytes, ramGatewayFixtures[2][1]);
 
-        const missingStubPath = path.join(tmpRoot, runtimeFixtures[6][0]);
+        const missingStubPath = path.join(tmpRoot, runtimeFixtures[7][0]);
         fs.unlinkSync(missingStubPath);
         const partialRuntimeJson = await req('GET', '/system-binaries.json');
         const partialRuntimeInv = JSON.parse(partialRuntimeJson.body);
-        assert.equal(partialRuntimeInv.expected, 10);
-        assert.equal(partialRuntimeInv.count, 9);
+        assert.equal(partialRuntimeInv.expected, 11);
+        assert.equal(partialRuntimeInv.count, 13);
         assert.ok(partialRuntimeInv.skipped.some((f) => f.origPath === '/usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so' && f.reason === 'not_found'));
 
         const bad = await req('POST', '/');

@@ -313,6 +313,108 @@ function scanAlsaProc(fsMod, pjoin) {
     return { cards: cards || '(unavailable)', pcm: pcm || '(unavailable)', activeHw: activeHw };
 }
 
+function runReadOnlyCommand(fsMod, pjoin, candidates, args, timeoutMs) {
+    var child;
+    try { child = require('child_process'); } catch (e) {
+        return { available: false, status: 'child_process_unavailable', output: '' };
+    }
+    for (var i = 0; i < candidates.length; i++) {
+        var bin = candidates[i];
+        if (!safeStat(fsMod, pjoin(bin))) continue;
+        try {
+            var result = child.spawnSync(bin, args, { encoding: 'utf8', timeout: timeoutMs || 2500, maxBuffer: 32768, stdio: ['ignore', 'pipe', 'pipe'] });
+            return {
+                available: true,
+                command: bin + ' ' + args.join(' '),
+                status: result.error ? String(result.error.message || result.error) : (result.status === null ? 'no_exit_status' : 'exit_' + result.status),
+                output: (String(result.stdout || '') + String(result.stderr || '')).slice(0, 16000)
+            };
+        } catch (err) {
+            return { available: true, command: bin + ' ' + args.join(' '), status: String(err.message || err), output: '' };
+        }
+    }
+    return { available: false, status: 'executable_not_found', output: '' };
+}
+
+function scanHostAlsa(fsMod, pjoin) {
+    var release = safeReadText(fsMod, pjoin('/proc/sys/kernel/osrelease'), 256).trim();
+    var loadedRaw = safeReadText(fsMod, pjoin('/proc/modules'), 256 * 1024);
+    var loaded = loadedRaw.split(/\r?\n/).filter(function (line) { return /^snd[_-]aloop\s/.test(line); });
+    var sysModule = !!safeStat(fsMod, pjoin('/sys/module/snd_aloop'));
+    var moduleRoots = ['/lib/modules/' + release, '/usr/lib/modules/' + release];
+    var candidates = [];
+    var depFiles = [];
+    for (var r = 0; r < moduleRoots.length; r++) {
+        var root = moduleRoots[r];
+        var relPaths = [
+            'kernel/sound/drivers/snd-aloop.ko', 'kernel/sound/drivers/aloop.ko',
+            'kernel/sound/drivers/snd-aloop.ko.xz', 'kernel/sound/drivers/aloop.ko.xz',
+            'kernel/sound/drivers/snd-aloop.ko.zst', 'kernel/sound/drivers/aloop.ko.zst',
+            'kernel/sound/drivers/snd-aloop.ko.gz', 'kernel/sound/drivers/aloop.ko.gz'
+        ];
+        for (var m = 0; m < relPaths.length; m++) {
+            var logical = root + '/' + relPaths[m];
+            if (safeStat(fsMod, pjoin(logical))) candidates.push(logical);
+        }
+        var depPath = root + '/modules.dep';
+        var depText = safeReadText(fsMod, pjoin(depPath), 2 * 1024 * 1024);
+        if (depText) {
+            depFiles.push(depPath);
+            var depLines = depText.split(/\r?\n/);
+            for (var dl = 0; dl < depLines.length; dl++) {
+                if (/snd[-_]aloop\.ko(?:\.(?:xz|zst|gz))?:/.test(depLines[dl])) candidates.push(root + '/' + depLines[dl].split(':')[0]);
+            }
+        }
+    }
+    var moduleFiles = [];
+    var seen = {};
+    for (var u = 0; u < candidates.length; u++) if (!seen[candidates[u]]) { seen[candidates[u]] = true; moduleFiles.push(candidates[u]); }
+
+    var devRoot = pjoin('/dev/snd');
+    var devNames = safeReaddir(fsMod, devRoot).sort();
+    var devNodes = [];
+    for (var d = 0; d < devNames.length && devNodes.length < 64; d++) {
+        var devPath = path.join(devRoot, devNames[d]);
+        var st = safeStat(fsMod, devPath);
+        devNodes.push({ name: devNames[d], path: '/dev/snd/' + devNames[d], exists: !!st,
+            mode: st && typeof st.mode === 'number' ? (st.mode & 4095).toString(8) : '?',
+            uid: st && typeof st.uid === 'number' ? st.uid : null, gid: st && typeof st.gid === 'number' ? st.gid : null });
+    }
+
+    var holders = [];
+    var unreadableFdDirs = 0;
+    var procRoot = pjoin('/proc');
+    var pids = safeReaddir(fsMod, procRoot);
+    var checked = 0;
+    for (var pi = 0; pi < pids.length && checked < 1800 && holders.length < 160; pi++) {
+        var pid = String(pids[pi] || '');
+        if (!/^[0-9]{1,8}$/.test(pid)) continue;
+        checked++;
+        var fdDir = path.join(procRoot, pid, 'fd');
+        var fds;
+        try { fds = fsMod.readdirSync(fdDir); } catch (fdErr) { unreadableFdDirs++; continue; }
+        var comm = safeReadText(fsMod, path.join(procRoot, pid, 'comm'), 128).replace(/[\r\n]+/g, '').trim();
+        for (var fi = 0; fi < fds.length && holders.length < 160; fi++) {
+            if (!fsMod.readlinkSync) break;
+            try {
+                var target = String(fsMod.readlinkSync(path.join(fdDir, fds[fi])));
+                if (/^\/dev\/snd\//.test(target)) holders.push({ pid: Number(pid), comm: comm, fd: String(fds[fi]), target: target });
+            } catch (linkErr) {}
+        }
+    }
+    var modprobe = runReadOnlyCommand(fsMod, pjoin, ['/sbin/modprobe', '/usr/sbin/modprobe', '/bin/modprobe', '/usr/bin/modprobe'], ['-n', '-v', 'snd-aloop'], 3000);
+    var fuserArgs = devNodes.map(function (node) { return node.path; });
+    var fuser = fuserArgs.length
+        ? runReadOnlyCommand(fsMod, pjoin, ['/usr/bin/fuser', '/bin/fuser', '/usr/sbin/fuser', '/sbin/fuser'], ['-v'].concat(fuserArgs), 3000)
+        : { available: false, status: 'no_dev_snd_nodes', output: '' };
+    return {
+        kernelRelease: release || '(unavailable)', sndAloopLoaded: loaded.length > 0 || sysModule,
+        loadedModuleLines: loaded, sysModulePresent: sysModule, moduleFiles: moduleFiles, modulesDepFiles: depFiles,
+        modprobeDryRun: modprobe, devSndNodes: devNodes, fdHolders: holders, fdDirsUnreadable: unreadableFdDirs,
+        fuser: fuser, note: 'Read-only inspection only. No module was loaded and no ALSA PCM was opened.'
+    };
+}
+
 function topologySnapshot(am) {
     var a = am || {};
     var sinks = Array.isArray(a.sinks) ? a.sinks : [];
@@ -377,7 +479,8 @@ function buildSummary(report) {
         { tag: 'LOCK MAP', text: lockCount + ' lock file(s) correlated with /proc/locks', status: lockCount ? 'accent' : 'dim' },
         { tag: 'PROCESSES', text: 'AM=' + (hasProcess(/^AudioManager$/i) ? 'yes' : 'no') + ' AVB controller=' + (hasAvbController ? 'yes' : 'no') + ' stream handler=' + (hasStreamHandler ? 'yes' : 'no') + ' routing adapter=' + (hasAdapter ? 'yes' : 'no'), status: hasAvbController && hasStreamHandler ? 'ok' : 'warn' },
         { tag: 'AM INPUTS', text: 'InputA_Main=' + (report.audioManager.inputAMainVisible ? 'visible' : 'not in public sink list') + ' InputB_Main=' + (report.audioManager.inputBMainVisible ? 'visible' : 'not in public sink list'), status: 'accent' },
-        { tag: 'ALSA ALIAS', text: report.alsa.avbAliasesSmartx ? 'pcm.avb aliases pcm.smartx (not an independent backend)' : 'pcm.avb -> pcm.smartx alias not observed', status: report.alsa.avbAliasesSmartx ? 'warn' : 'dim' }
+        { tag: 'ALSA ALIAS', text: report.alsa.avbAliasesSmartx ? 'pcm.avb aliases pcm.smartx (not an independent backend)' : 'pcm.avb -> pcm.smartx alias not observed', status: report.alsa.avbAliasesSmartx ? 'warn' : 'dim' },
+        { tag: 'HOST ALSA', text: 'snd-aloop=' + (report.hostAlsa.sndAloopLoaded ? 'loaded' : (report.hostAlsa.moduleFiles.length ? 'module file present' : 'not detected')) + '; /dev/snd=' + report.hostAlsa.devSndNodes.length + '; open handles=' + report.hostAlsa.fdHolders.length + '; modprobe dry-run=' + report.hostAlsa.modprobeDryRun.status, status: report.hostAlsa.sndAloopLoaded || report.hostAlsa.moduleFiles.length ? 'accent' : 'warn' }
     ];
     return rows;
 }
@@ -439,6 +542,9 @@ function formatLog(report) {
     lines.push('=== /PROC/ASOUND CARDS, PCMS AND ACTIVE HW_PARAMS ===');
     lines.push(JSON.stringify(report.alsaProc, null, 2));
     lines.push('');
+    lines.push('=== HOST ALSA / snd-aloop / DEVICE HOLDERS (READ-ONLY) ===');
+    lines.push(JSON.stringify(report.hostAlsa, null, 2));
+    lines.push('');
     lines.push('=== GATEWAY-RELATED CONFIGURATION STRINGS ===');
     lines.push(JSON.stringify(report.configBinaries, null, 2));
     lines.push('');
@@ -468,6 +574,7 @@ function runRamAvbTest(opts) {
         audioManager: topologySnapshot(o.am),
         alsa: scanAlsaAliases(fsMod, pjoin),
         alsaProc: scanAlsaProc(fsMod, pjoin),
+        hostAlsa: scanHostAlsa(fsMod, pjoin),
         configBinaries: scanConfigBinaries(fsMod, pjoin),
         runtimeFiles: SYSTEM_PATHS.map(function (p) { return fileRecord(fsMod, pjoin, p); }),
         summary: []

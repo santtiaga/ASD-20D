@@ -1,4 +1,4 @@
-# ASD-20D v0.2.2
+# ASD-20D v0.3.3
 
 **Clean-room MIT Active Sound Design for BMW G31/G30 LCI 520d (`B47D20` MHEV + ZF 8HP + `SA688` Harman Kardon + `HU_MGU` iDrive 7).**
 
@@ -23,6 +23,7 @@ Designed for cars where `RAM [0x37]` has no factory ASD `SWFK` and `FSC 0x01B4 =
   - `1 = CarPlay Mix` (`48 kHz stereo`, Logic 7 matrix via `/run/mgu-equalizer-dsp/mix.sock`).
   - `2 = SmartX Stereo` (`48 kHz stereo`, Logic 7 matrix via `CarLifeMedia_CF_48_STEREO`; connects **only** when `MediaSink_Front` is idle so it never hijacks music).
   - Offline `--wav51` renders discrete 6-channel `5.1` (`FL, FR, FC, LFE, RL, RR`).
+- **AVB/JACK deep diagnostics export:** captures `DOMAIN_RAM.bin`, `DOMAIN_MGU.bin`, `DOMAIN_AVB.bin`, `AVBConfig.bin`, `logInfo.bin`, AVB StreamHandler/controller binaries, versioned JACK/CommonAPI/SmartX libraries, relevant service units, and read-only process maps/cmdlines/status. Archive manifest includes SHA-256 for every exported file.
 - **MGU22 (iDrive 8) 60 fps UI (`apps/asd20d/ui_mgu22.js`):**
   - Built directly on the OEM visual system from [`santtiaga/25-IHKA`](https://github.com/santtiaga/25-IHKA) (`mgu22_theme.js`, `mgu22_assets.js`, `scale_geometry.js`, `mgu-renderd`, `mgu-inputgate`), with automatic software `Canvas` PNG fallback.
   - 5 tabs: **Sound** (25-segment parallelogram intensity scale + 4-stem meters), **Stage** (G31 Touring top-down SA688 acoustic map + stem controls), **Signals** (live rates & `PedalGuard` status), **Debug** (engine/RT/AudioManager diagnostics + `AUDIO PROBE` button), **Probe** (100% read-only paginated AVB/SmartX `/dev/shm`, AudioManager, ALSA/config & daemon bus scanner with section jump).

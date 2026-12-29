@@ -10,6 +10,7 @@ var os = require('os');
 var path = require('path');
 var url = require('url');
 var zlib = require('zlib');
+var crypto = require('crypto');
 
 var DEFAULT_PORT = 18895;
 var FALLBACK_HOST = '172.16.222.97';
@@ -17,8 +18,8 @@ var FALLBACK_HOST = '172.16.222.97';
 var MAX_FILE_BYTES = 4 * 1024 * 1024;
 var MAX_TOTAL_BYTES = 16 * 1024 * 1024;
 var MAX_SYSTEM_FILE_BYTES = 8 * 1024 * 1024;
-var MAX_SYSTEM_TOTAL_BYTES = 32 * 1024 * 1024;
-var MAX_FILES = 64;
+var MAX_SYSTEM_TOTAL_BYTES = 48 * 1024 * 1024;
+var MAX_FILES = 128;
 var SAFE_NAME_RE = /^[A-Za-z0-9_.-]{1,120}$/;
 
 var ALLOW_DIRS = [
@@ -39,7 +40,9 @@ var SYSTEM_BINARIES = [
     { path: '/usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so', archivePath: 'usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so' },
     { path: '/usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so', archivePath: 'usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so' },
     { path: '/usr/share/audiomanager/DOMAIN_RAM.bin', archivePath: 'usr/share/audiomanager/DOMAIN_RAM.bin' },
+    { path: '/usr/share/audiomanager/DOMAIN_MGU.bin', archivePath: 'usr/share/audiomanager/DOMAIN_MGU.bin' },
     { path: '/usr/share/audiomanager/DOMAIN_AVB.bin', archivePath: 'usr/share/audiomanager/DOMAIN_AVB.bin' },
+    { path: '/usr/share/audiomanager/logInfo.bin', archivePath: 'usr/share/audiomanager/logInfo.bin' },
     { path: '/usr/share/audiomanager/AVBConfig.bin', archivePath: 'usr/share/audiomanager/AVBConfig.bin' }
 ];
 
@@ -291,11 +294,17 @@ function collectSystemBinaryFiles(opts) {
         { root: '/usr/lib/commonapi', mode: 'fidl' },
         { root: '/usr/lib/avb', mode: 'fidl' },
         { root: '/usr/lib/ias', mode: 'fidl' },
+        { root: '/usr/lib', mode: 'avbjack-top' },
+        { root: '/usr/lib/alsa-lib', mode: 'avbjack' },
+        { root: '/usr/lib/audiomanager', mode: 'avbjack' },
+        { root: '/usr/lib/avb', mode: 'avbjack' },
+        { root: '/usr/lib/ias', mode: 'avbjack' },
         { root: '/usr/lib/systemd/system', mode: 'unit' },
         { root: '/lib/systemd/system', mode: 'unit' },
         { root: '/etc/systemd/system', mode: 'unit' }
     ];
     var discovered = {};
+    for (var di = 0; di < files.length; di++) discovered[files[di].origPath] = true;
     var scanCount = 0;
     function scanDir(root, rel, depth, mode) {
         if (depth > 7 || scanCount >= 512) return;
@@ -318,14 +327,16 @@ function collectSystemBinaryFiles(opts) {
             scanCount++;
             if (lst.isSymbolicLink && lst.isSymbolicLink()) continue;
             if (lst.isDirectory && lst.isDirectory()) {
-                scanDir(root, childRel, depth + 1, mode);
+                if (mode !== 'avbjack-top') scanDir(root, childRel, depth + 1, mode);
                 continue;
             }
             if (!lst.isFile || !lst.isFile()) continue;
             var lower = name.toLowerCase();
             var match = mode === 'fidl'
                 ? (/\.(fidl|fdepl)$/.test(lower))
-                : (/^jack[^/]*\.service$/.test(lower));
+                : (mode === 'unit'
+                    ? (/^(jack|avb|audiomanager|avbsourcesinkcontroller)[^/]*\.service$/.test(lower))
+                    : (/^(lib(jack|jackserver)|libasound_module_(pcm|rate)_smartx|libcom\.intel\.ias\.media_transport\.avb_control\.(proxy|stub)\.someip|libias.*avb|pluginias-media_transport-avb_configuration|libplugincontrolinterfacebmw)\.so(\..*)?$/.test(lower)));
             if (!match || discovered[childPath]) continue;
             discovered[childPath] = true;
             var fileSize = typeof lst.size === 'number' ? lst.size : 0;
@@ -349,6 +360,43 @@ function collectSystemBinaryFiles(opts) {
     }
     for (var sr = 0; sr < scanRoots.length; sr++) {
         scanDir(scanRoots[sr].root, '', 0, scanRoots[sr].mode);
+    }
+
+    // Read-only snapshots of relevant audio processes expose exact loaded .so versions.
+    // Deliberately exclude environ and file descriptors.
+    var procRoot = pHelper('/proc');
+    var procNames = [];
+    try { procNames = fsMod.readdirSync(procRoot); } catch (procReadError) { procNames = []; }
+    for (var pi = 0; pi < procNames.length && scanCount < 768; pi++) {
+        var pid = String(procNames[pi] || '');
+        if (!/^\d+$/.test(pid)) continue;
+        var procBase = '/proc/' + pid;
+        var commPath = pHelper(procBase + '/comm');
+        var commText = '';
+        try { commText = String(fsMod.readFileSync(commPath, 'utf8') || '').trim(); } catch (commError) { continue; }
+        if (!/(AudioManager|AVBSourceSinkController|avb_streamhandl|jackd|asd20d-engine)/i.test(commText)) continue;
+        var procLeaves = ['comm', 'cmdline', 'status', 'maps'];
+        for (var pl = 0; pl < procLeaves.length; pl++) {
+            var leaf = procLeaves[pl];
+            var origProcPath = procBase + '/' + leaf;
+            var fullProcPath = pHelper(origProcPath);
+            var procStat;
+            try { procStat = fsMod.statSync(fullProcPath); } catch (procStatError) { continue; }
+            if (!procStat || !procStat.isFile || !procStat.isFile()) continue;
+            var procSize = typeof procStat.size === 'number' ? procStat.size : 0;
+            if (procSize > MAX_SYSTEM_FILE_BYTES || totalBytes + procSize > MAX_SYSTEM_TOTAL_BYTES || files.length >= MAX_FILES) {
+                skipped.push({ id: 'system/proc/' + pid + '/' + leaf, origPath: origProcPath, size: procSize, reason: 'process_snapshot_limit' });
+                continue;
+            }
+            var procArchivePath = 'proc/' + pid + '/' + leaf + '.txt';
+            files.push({
+                id: 'system/' + procArchivePath, tag: 'system', name: leaf + '.txt',
+                origPath: origProcPath, archivePath: procArchivePath, fullPath: fullProcPath,
+                size: procSize, mtimeSec: procStat.mtime ? Math.floor(procStat.mtime.getTime() / 1000) : 0
+            });
+            totalBytes += procSize;
+            scanCount++;
+        }
     }
 
     return { files: files, skipped: skipped, totalBytes: totalBytes };
@@ -434,7 +482,8 @@ function buildTarGz(collection, fsMod, options) {
         }
         usedBytes += data.length;
         fileEntries.push({ id: f.id, origPath: f.origPath, archivePath: f.archivePath || f.id, data: data, mtimeSec: f.mtimeSec || nowSec });
-        archivedLines.push(f.id + '\t' + f.origPath + '\t' + data.length + ' B');
+        var digest = crypto.createHash('sha256').update(data).digest('hex');
+        archivedLines.push(f.id + '\t' + f.origPath + '\t' + data.length + ' B\tsha256=' + digest);
     }
 
     var manifest = [];

@@ -621,16 +621,23 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         ['usr/lib/audiomanager/control/libPluginControlInterfaceBMW.so', Buffer.from('libPluginControlInterfaceBMW')],
         ['usr/lib/pluginias-media_transport-avb_configuration_bmw_mgu_harman.so', Buffer.from('avb_configuration_bmw_mgu_harman')],
         ['usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so', Buffer.from('avb_control_proxy')],
-        ['usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so', Buffer.from('avb_control_stub')]
+        ['usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so', Buffer.from('avb_control_stub')],
+        ['usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so.3.1.12-1.3', Buffer.from('versioned_avb_control_proxy')]
     ];
     const ramGatewayFixtures = [
         ['usr/share/audiomanager/DOMAIN_RAM.bin', Buffer.from('DOMAIN_RAM: RAM_GW_Out_1 RAM_GW_Out_2 RAM_GW_Out_3 RAM_GW_Out_4')],
+        ['usr/share/audiomanager/DOMAIN_MGU.bin', Buffer.from('DOMAIN_MGU: MGU_GW_IN_1 MGU_GW_OUT_1')],
+        ['usr/share/audiomanager/logInfo.bin', Buffer.from('logInfo: RAM Gateway endpoints')],
         ['usr/share/audiomanager/DOMAIN_AVB.bin', Buffer.from('DOMAIN_AVB: AVB_RAM_GW_1 AVB_RAM_GW_2 AVB_RAM_GW_3 AVB_RAM_GW_4')],
         ['usr/share/audiomanager/AVBConfig.bin', Buffer.from('AVBConfig: AVB_RAM_GW_1_SOURCE AVB_RAM_GW_2_SOURCE AVB_RAM_GW_3_SOURCE AVB_RAM_GW_4_SOURCE')]
     ];
     for (const fixture of ramGatewayFixtures) wr(fixture[0], fixture[1]);
     for (const fixture of runtimeFixtures) wr(fixture[0], fixture[1]);
     wr('etc/passwd', 'root:x:0:0:root:/root:/bin/sh\n');
+    wr('proc/4242/comm', 'avb_streamhandler_app_someip\n');
+    wr('proc/4242/cmdline', '/usr/bin/avb_streamhandler_app_someip\0--target\0Harman_MGU_B1\0');
+    wr('proc/4242/status', 'Name:\\tavb_streamhandler_app_someip\\nPid:\\t4242\\n');
+    wr('proc/4242/maps', '1000-2000 r-xp 00000000 08:01 123 /usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so.3.1.12-1.3\\n');
     wr('usr/share/commonapi/avb_control.fidl', 'package test; interface AvbControl {}');
     wr('usr/share/commonapi/avb_control.fdepl', 'define deployment for test.AvbControl');
     wr('etc/systemd/system/jackd.service', '[Unit]\nDescription=JACK daemon\n');
@@ -670,6 +677,8 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         assert.ok(home.body.includes('/usr/bin/AudioManager'));
         assert.ok(home.body.includes('/usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so'));
         assert.ok(home.body.includes('/usr/bin/jackd'));
+        assert.ok(home.body.includes('/usr/share/audiomanager/DOMAIN_MGU.bin'));
+        assert.ok(home.body.includes('/usr/share/audiomanager/logInfo.bin'));
         assert.ok(home.body.includes('/ram-avb-test.log'));
 
         const bdl = await req('GET', '/bundle.txt?fresh=1');
@@ -708,8 +717,8 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         const runtimeJson = await req('GET', '/system-binaries.json');
         assert.equal(runtimeJson.status, 200);
         const runtimeInv = JSON.parse(runtimeJson.body);
-        assert.equal(runtimeInv.expected, 11);
-        assert.equal(runtimeInv.count, 14);
+        assert.equal(runtimeInv.expected, 13);
+        assert.equal(runtimeInv.count, 21);
         assert.equal(runtimeInv.skipped.length, 0);
         assert.deepEqual(runtimeInv.files.map((f) => f.archivePath).sort(), runtimeFixtures.concat(ramGatewayFixtures).map((f) => f[0]).concat(['usr/share/commonapi/avb_control.fidl', 'usr/share/commonapi/avb_control.fdepl', 'etc/systemd/system/jackd.service']).sort());
 
@@ -747,6 +756,12 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         fs.writeFileSync(tmpArchive, runtimeGzResp.raw);
         const runtimeListOut = execFileSync('tar', ['-tzf', tmpArchive], { encoding: 'utf8' });
         const runtimeEntries = runtimeListOut.trim().split('\n').sort();
+        assert.ok(runtimeEntries.includes('usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so.3.1.12-1.3'));
+        assert.ok(runtimeEntries.includes('usr/share/audiomanager/DOMAIN_MGU.bin'));
+        assert.ok(runtimeEntries.includes('usr/share/audiomanager/logInfo.bin'));
+        assert.ok(runtimeEntries.includes('proc/4242/maps.txt'));
+        const runtimeManifest = execFileSync('tar', ['-xOzf', tmpArchive, 'manifest.txt'], { encoding: 'utf8' });
+        assert.match(runtimeManifest, /sha256=[a-f0-9]{64}/);
         assert.deepEqual(runtimeEntries, runtimeFixtures.concat(ramGatewayFixtures).map((f) => f[0]).concat(['usr/share/commonapi/avb_control.fidl', 'usr/share/commonapi/avb_control.fdepl', 'etc/systemd/system/jackd.service', 'manifest.txt']).sort());
         const audioManagerBytes = execFileSync('tar', ['-xOf', tmpArchive, 'usr/bin/AudioManager']);
         assert.deepEqual(audioManagerBytes, runtimeFixtures[0][1]);

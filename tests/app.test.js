@@ -631,6 +631,9 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     for (const fixture of ramGatewayFixtures) wr(fixture[0], fixture[1]);
     for (const fixture of runtimeFixtures) wr(fixture[0], fixture[1]);
     wr('etc/passwd', 'root:x:0:0:root:/root:/bin/sh\n');
+    wr('usr/share/commonapi/avb_control.fidl', 'package test; interface AvbControl {}');
+    wr('usr/share/commonapi/avb_control.fdepl', 'define deployment for test.Av bControl');
+    wr('etc/systemd/system/jackd.service', '[Unit]\\nDescription=JACK daemon\\n');
 
     const srv = new wifiLog.WifiLogServer({
         port: 0,

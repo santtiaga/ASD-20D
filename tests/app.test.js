@@ -288,6 +288,13 @@ function makeMockProbeRoot(baseDir) {
     var lockInode = fs.statSync(path.join(baseDir, 'run/smartx/avb_MGU_GW_1_SINK_CF_48_MULTICHANNEL_p.lock')).ino;
     wr('proc/locks', '1: POSIX ADVISORY WRITE 102 00:1f:' + lockInode + ' 0 EOF\n');
     wr('proc/asound/cards', ' 0 [SmartX         ]: smartx - SmartX Audio\n');
+    wr('proc/sys/kernel/osrelease', '5.10.0-mgu-test\n');
+    wr('proc/modules', 'snd_aloop 32768 0 - Live 0x00000000\n');
+    wr('sys/module/snd_aloop/uevent', 'DRIVER=snd_aloop\n');
+    wr('lib/modules/5.10.0-mgu-test/kernel/sound/drivers/snd-aloop.ko', 'module');
+    wr('dev/snd/controlC0', '');
+    fs.mkdirSync(path.join(baseDir, 'proc/100/fd'), { recursive: true });
+    fs.symlinkSync('/dev/snd/controlC0', path.join(baseDir, 'proc/100/fd/7'));
     wr('proc/asound/pcm', '00-00: SmartX Playback : playback 8\n');
     wr('proc/asound/card0/pcm0p/sub0/hw_params', 'access: RW_INTERLEAVED\nformat: S16_LE\nchannels: 8\nrate: 48000 (48000/1)\n');
 }
@@ -339,6 +346,10 @@ test('audio_probe.js read-only scan, 5.1/AVB detection, engine.log/smartx/AM bin
         assert.ok(report.ramAvbTest.logText.includes('NO ALSA PCM opened'));
         assert.equal(report.ramAvbTest.alsa.avbAliasesSmartx, true);
         assert.equal(report.ramAvbTest.alsaProc.activeHw.length, 1);
+        assert.equal(report.ramAvbTest.hostAlsa.sndAloopLoaded, true);
+        assert.ok(report.ramAvbTest.hostAlsa.moduleFiles.some((p) => p.indexOf('snd-aloop.ko') !== -1));
+        assert.ok(report.ramAvbTest.hostAlsa.fdHolders.some((h) => h.target === '/dev/snd/controlC0'));
+        assert.ok(report.ramAvbTest.logText.includes('HOST ALSA / snd-aloop'));
         assert.ok(report.ramAvbTest.alsaProc.activeHw[0].hwParams.includes('channels: 8'));
         assert.equal(report.ramAvbTest.savedPath, path.join(tmpData, ramAvbTest.LOG_FILE));
         assert.ok(report.daemons.includes('AudioManager'));

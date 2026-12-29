@@ -633,7 +633,7 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     wr('etc/passwd', 'root:x:0:0:root:/root:/bin/sh\n');
     wr('usr/share/commonapi/avb_control.fidl', 'package test; interface AvbControl {}');
     wr('usr/share/commonapi/avb_control.fdepl', 'define deployment for test.AvbControl');
-    wr('etc/systemd/system/jackd.service', '[Unit]\\nDescription=JACK daemon\\n');
+    wr('etc/systemd/system/jackd.service', '[Unit]\nDescription=JACK daemon\n');
     const srv = new wifiLog.WifiLogServer({
         port: 0,
         host: '127.0.0.1',

@@ -324,12 +324,12 @@ function collectSystemBinaryFiles(opts) {
             if (!lst.isFile || !lst.isFile()) continue;
             var lower = name.toLowerCase();
             var match = mode === 'fidl'
-                ? (/\\.(fidl|fdepl)$/.test(lower))
-                : (/^jack[^/]*\\.service$/.test(lower));
+                ? (/\.(fidl|fdepl)$/.test(lower))
+                : (/^jack[^/]*\.service$/.test(lower));
             if (!match || discovered[childPath]) continue;
             discovered[childPath] = true;
             var fileSize = typeof lst.size === 'number' ? lst.size : 0;
-            var archiveName = childPath.replace(/^\\/+/, '');
+            var archiveName = childPath.replace(/^\/+/, '');
             if (fileSize > MAX_SYSTEM_FILE_BYTES || totalBytes + fileSize > MAX_SYSTEM_TOTAL_BYTES || files.length >= MAX_FILES) {
                 skipped.push({ id: 'system/' + archiveName, origPath: childPath, size: fileSize, reason: 'scan_limit' });
                 continue;

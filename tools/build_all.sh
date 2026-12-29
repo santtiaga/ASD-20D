@@ -24,7 +24,7 @@ if tar -tzf "$SRC_TGZ" | grep -q 'prebuilt\.pack'; then
     echo "ERROR: $SRC_TGZ unexpectedly contains prebuilt.pack!" >&2
     exit 1
 fi
-for f in app.js audio_probe.js ram_avb_test.js client.js route.js signals_bus.js ui_mgu22.js mgu22_theme.js mgu22_assets.js scale_geometry.js; do
+for f in app.js audio_probe.js ram_avb_test.js wifi_log.js client.js route.js signals_bus.js ui_mgu22.js mgu22_theme.js mgu22_assets.js scale_geometry.js; do
     if ! tar -tzf "$SRC_TGZ" | grep -qx "package/javascript/$f"; then
         echo "ERROR: $SRC_TGZ missing package/javascript/$f!" >&2
         exit 1

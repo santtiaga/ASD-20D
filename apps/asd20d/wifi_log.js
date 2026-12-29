@@ -541,7 +541,7 @@ function buildHtml(data) {
         '<div class="row">' +
         '<a class="btn primary" href="/bundle.txt?fresh=1">Download Full Bundle (asd20d-diag.txt)</a>' +
         '<a class="btn bins" href="/bins.tar.gz">Download .bin + XML Archive (asd20d-am-bins.tar.gz · ' + binFiles.length + ' files, ' + escapeHtml(formatKb(bins.totalBytes)) + ')</a>' +
-        '<a class="btn runtime" href="/system-binaries.tar.gz">Download AVB + RAM Gateway Files (' + runtimeFiles.length + '/' + SYSTEM_BINARIES.length + ' found)</a>' +
+        '<a class="btn runtime" href="/system-binaries.tar.gz">Download AVB + RAM Gateway Files (' + runtimeFiles.length + ' files ready)</a>' +
         '<button class="btn copy" type="button" onclick="copyAll()">Copy All</button>' +
         '<a class="btn" href="/engine.log">Engine Log</a>' +
         '<a class="btn" href="/avb.txt">AVB Diag</a>' +
@@ -551,7 +551,7 @@ function buildHtml(data) {
         '</div>' +
         '<h2>AudioManager .bin &amp; Config Files (' + binFiles.length + ')</h2>' +
         binsHtml +
-        '<h2>AVB Runtime + RAM Gateway Files (' + runtimeFiles.length + '/' + SYSTEM_BINARIES.length + ' available)</h2>' +
+        '<h2>AVB Runtime + RAM Gateway Files (' + runtimeFiles.length + ' files available)</h2>' +
         runtimeHtml +
         '<h2>Engine Log (/run/asd20d-engine.log)</h2>' +
         '<pre id="eng">' + escapeHtml(engineLog) + '</pre>' +

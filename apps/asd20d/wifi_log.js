@@ -238,7 +238,78 @@ function collectSystemBinaryFiles(opts) {
     var files = [];
     var skipped = [];
     var totalBytes = 0;
+    var added = {};
+    var unitNames = [];
 
+    function addFile(origPath, archivePath, fullPath, st, reasonPrefix) {
+        if (added[archivePath]) return true;
+        var size = st && typeof st.size === 'number' ? st.size : 0;
+        if (files.length >= MAX_FILES) {
+            skipped.push({ id: 'system/' + archivePath, origPath: origPath, size: size, reason: 'max_files' });
+            return false;
+        }
+        if (size > MAX_SYSTEM_FILE_BYTES) {
+            skipped.push({ id: 'system/' + archivePath, origPath: origPath, size: size, reason: 'too_large' });
+            return false;
+        }
+        if (totalBytes + size > MAX_SYSTEM_TOTAL_BYTES) {
+            skipped.push({ id: 'system/' + archivePath, origPath: origPath, size: size, reason: 'max_total_bytes' });
+            return false;
+        }
+        files.push({
+            id: 'system/' + archivePath,
+            tag: 'system',
+            name: path.basename(archivePath),
+            origPath: origPath,
+            archivePath: archivePath,
+            fullPath: fullPath,
+            size: size,
+            mtimeSec: st && st.mtime ? Math.floor(st.mtime.getTime() / 1000) : 0
+        });
+        added[archivePath] = true;
+        totalBytes += size;
+        return true;
+    }
+
+    function addGenerated(archivePath, value) {
+        var data = Buffer.from(typeof value === 'string' ? value : JSON.stringify(value, null, 2) + '\n', 'utf8');
+        if (added[archivePath]) return;
+        if (files.length >= MAX_FILES || data.length > MAX_SYSTEM_FILE_BYTES || totalBytes + data.length > MAX_SYSTEM_TOTAL_BYTES) {
+            skipped.push({ id: 'system/' + archivePath, origPath: '<generated runtime report>', size: data.length, reason: 'report_limit' });
+            return;
+        }
+        files.push({
+            id: 'system/' + archivePath,
+            tag: 'system',
+            name: path.basename(archivePath),
+            origPath: '<generated runtime report>',
+            archivePath: archivePath,
+            fullPath: null,
+            data: data,
+            size: data.length,
+            mtimeSec: Math.floor(Date.now() / 1000)
+        });
+        added[archivePath] = true;
+        totalBytes += data.length;
+    }
+
+    function readText(absPath, maxBytes) {
+        try {
+            var value = fsMod.readFileSync(pHelper(absPath));
+            var buf = Buffer.isBuffer(value) ? value : Buffer.from(String(value || ''), 'utf8');
+            if (typeof maxBytes === 'number' && buf.length > maxBytes) return '';
+            return buf.toString('utf8');
+        } catch (e) {
+            return '';
+        }
+    }
+
+    function safeRelative(rootPath, candidatePath) {
+        var rel = path.relative(rootPath, candidatePath);
+        return rel === '' || (rel !== '..' && rel.indexOf('..' + path.sep) !== 0 && !path.isAbsolute(rel)) ? rel : null;
+    }
+
+    // Fixed executable, plugin and AudioManager config allowlist.
     for (var i = 0; i < SYSTEM_BINARIES.length; i++) {
         var spec = SYSTEM_BINARIES[i];
         var fullPath = pHelper(spec.path);
@@ -257,32 +328,11 @@ function collectSystemBinaryFiles(opts) {
             skipped.push({ id: 'system/' + spec.archivePath, origPath: spec.path, reason: 'not_regular_file' });
             continue;
         }
-
-        var size = typeof st.size === 'number' ? st.size : 0;
-        if (size > MAX_SYSTEM_FILE_BYTES) {
-            skipped.push({ id: 'system/' + spec.archivePath, origPath: spec.path, size: size, reason: 'too_large' });
-            continue;
-        }
-        if (totalBytes + size > MAX_SYSTEM_TOTAL_BYTES) {
-            skipped.push({ id: 'system/' + spec.archivePath, origPath: spec.path, size: size, reason: 'max_total_bytes' });
-            continue;
-        }
-
-        files.push({
-            id: 'system/' + spec.archivePath,
-            tag: 'system',
-            name: path.basename(spec.path),
-            origPath: spec.path,
-            archivePath: spec.archivePath,
-            fullPath: fullPath,
-            size: size,
-            mtimeSec: st.mtime ? Math.floor(st.mtime.getTime() / 1000) : 0
-        });
-        totalBytes += size;
+        addFile(spec.path, spec.archivePath, fullPath, st);
     }
 
-    // Discover JACK/CommonAPI interface definitions and JACK systemd units.
-    // Keep the scan bounded to likely deployment locations; never follow symlinks.
+    // Bounded discovery of CommonAPI FIDL/FDEPL and related systemd unit files.
+    // Do not follow symlinks during directory traversal.
     var scanRoots = [
         { root: '/usr/share/commonapi', mode: 'fidl' },
         { root: '/usr/share/avb', mode: 'fidl' },
@@ -305,8 +355,8 @@ function collectSystemBinaryFiles(opts) {
         try { names = fsMod.readdirSync(fullDir); } catch (e) { return; }
         names.sort();
         for (var si = 0; si < names.length && scanCount < 512; si++) {
-            var name = names[si];
-            if (!name || name === '.' || name === '..') continue;
+            var name = String(names[si] || '');
+            if (!name || name === '.' || name === '..' || name.indexOf('..') !== -1) continue;
             var childRel = rel ? path.join(rel, name) : name;
             var childPath = path.join(root, childRel);
             var fullChild = pHelper(childPath);
@@ -325,35 +375,316 @@ function collectSystemBinaryFiles(opts) {
             var lower = name.toLowerCase();
             var match = mode === 'fidl'
                 ? (/\.(fidl|fdepl)$/.test(lower))
-                : (/^jack[^/]*\.service$/.test(lower));
+                : (/^(jack|avb|audiomanager|audio|ias|dlt)[^/]*\.service$/.test(lower));
             if (!match || discovered[childPath]) continue;
             discovered[childPath] = true;
-            var fileSize = typeof lst.size === 'number' ? lst.size : 0;
-            var archiveName = childPath.replace(/^\/+/, '');
-            if (fileSize > MAX_SYSTEM_FILE_BYTES || totalBytes + fileSize > MAX_SYSTEM_TOTAL_BYTES || files.length >= MAX_FILES) {
-                skipped.push({ id: 'system/' + archiveName, origPath: childPath, size: fileSize, reason: 'scan_limit' });
-                continue;
-            }
-            files.push({
-                id: 'system/' + archiveName,
-                tag: 'system',
-                name: name,
-                origPath: childPath,
-                archivePath: archiveName,
-                fullPath: fullChild,
-                size: fileSize,
-                mtimeSec: lst.mtime ? Math.floor(lst.mtime.getTime() / 1000) : 0
-            });
-            totalBytes += fileSize;
+            if (mode === 'unit') unitNames.push(name);
+            addFile(childPath, childPath.replace(/^\/+/, ''), fullChild, lst);
         }
     }
     for (var sr = 0; sr < scanRoots.length; sr++) {
         scanDir(scanRoots[sr].root, '', 0, scanRoots[sr].mode);
     }
 
-    return { files: files, skipped: skipped, totalBytes: totalBytes };
-}
+    // Resolve versioned CommonAPI/AVB control libraries. The manifest records
+    // symlink targets separately; only targets inside /usr/lib or /lib are archived.
+    var libraryLinks = [];
+    var libraryPattern = /^libcom\.intel\.ias\.media_transport\.avb_control\.(proxy|stub)\.someip\.so(?:\..*)?$/i;
+    var libraryRoots = [
+        { root: '/usr/lib', archive: 'usr/lib' },
+        { root: '/lib', archive: 'lib' }
+    ];
+    for (var lr = 0; lr < libraryRoots.length; lr++) {
+        var libRoot = libraryRoots[lr];
+        var libDir = pHelper(libRoot.root);
+        var libNames;
+        try { libNames = fsMod.readdirSync(libDir); } catch (e3) { libNames = []; }
+        libNames.sort();
+        for (var li = 0; li < libNames.length; li++) {
+            var libName = String(libNames[li] || '');
+            if (!libraryPattern.test(libName)) continue;
+            var libPath = path.join(libRoot.root, libName);
+            var fullLibPath = pHelper(libPath);
+            var libStat;
+            try {
+                libStat = typeof fsMod.lstatSync === 'function' ? fsMod.lstatSync(fullLibPath) : fsMod.statSync(fullLibPath);
+            } catch (e4) {
+                libraryLinks.push({ path: libPath, status: 'stat_failed' });
+                continue;
+            }
+            if (libStat.isSymbolicLink && libStat.isSymbolicLink()) {
+                var linkTarget = '';
+                var resolved = '';
+                try {
+                    linkTarget = fsMod.readlinkSync(fullLibPath);
+                    resolved = fsMod.realpathSync(fullLibPath);
+                } catch (e5) {}
+                var resolvedArchive = null;
+                for (var rr = 0; rr < libraryRoots.length; rr++) {
+                    var rootFull = pHelper(libraryRoots[rr].root);
+                    var relTarget = resolved ? safeRelative(rootFull, resolved) : null;
+                    if (relTarget !== null) {
+                        resolvedArchive = libraryRoots[rr].archive + (relTarget ? '/' + relTarget.split(path.sep).join('/') : '');
+                        break;
+                    }
+                }
+                if (resolvedArchive && resolved) {
+                    var targetStat;
+                    try { targetStat = fsMod.statSync(resolved); } catch (e6) { targetStat = null; }
+                    if (targetStat && targetStat.isFile && targetStat.isFile()) {
+                        addFile(resolved, resolvedArchive, resolved, targetStat);
+                        libraryLinks.push({ path: libPath, target: linkTarget, resolvedPath: resolved, archivePath: resolvedArchive, status: 'resolved' });
+                    } else {
+                        libraryLinks.push({ path: libPath, target: linkTarget, resolvedPath: resolved, status: 'target_not_regular_file' });
+                    }
+                } else {
+                    libraryLinks.push({ path: libPath, target: linkTarget, status: resolved ? 'target_outside_library_roots' : 'unresolved' });
+                }
+            } else if (libStat.isFile && libStat.isFile()) {
+                addFile(libPath, libPath.replace(/^\/+/, ''), fullLibPath, libStat);
+                libraryLinks.push({ path: libPath, status: 'regular_file' });
+            }
+        }
+    }
 
+    // Snapshot only known audio/AVB processes. No environ, open file contents,
+    // sockets or unrelated process metadata are collected.
+    var processRows = [];
+    var procNames = [];
+    try { procNames = fsMod.readdirSync(pHelper('/proc')); } catch (e7) {}
+    for (var pi = 0; pi < procNames.length; pi++) {
+        var pid = String(procNames[pi] || '');
+        if (!/^[0-9]+$/.test(pid)) continue;
+        var procBase = '/proc/' + pid;
+        var comm = readText(procBase + '/comm', 256).trim();
+        var cmdlineRaw = readText(procBase + '/cmdline', 8192);
+        var argvRaw = cmdlineRaw ? cmdlineRaw.split('\u0000').filter(function (x) { return x.length > 0; }) : [];
+        var exePath = '';
+        try { exePath = fsMod.readlinkSync(pHelper(procBase + '/exe')); } catch (e8) {}
+        var identity = (comm + ' ' + argvRaw.join(' ') + ' ' + exePath).toLowerCase();
+        if (!/(audiomanager|avbsourcesinkcontroller|avb_streamhandler_app_someip|avb_streamhandl|alsaroutingadapters|alsaroutingadap|jackd|dlt-daemon)/i.test(identity)) continue;
+
+        var argv = [];
+        var redactNext = false;
+        for (var ai = 0; ai < argvRaw.length; ai++) {
+            var arg = argvRaw[ai];
+            if (redactNext) {
+                argv.push('<redacted>');
+                redactNext = false;
+                continue;
+            }
+            if (/(password|passwd|token|secret|credential|passphrase|private[-_]?key)/i.test(arg)) {
+                if (arg.indexOf('=') >= 0) argv.push(arg.split('=')[0] + '=<redacted>');
+                else {
+                    argv.push(arg);
+                    redactNext = true;
+                }
+            } else {
+                argv.push(arg);
+            }
+        }
+
+        var statusText = readText(procBase + '/status', 32768);
+        var status = {};
+        var allowedStatus = /^(Name|State|Pid|PPid|Uid|Gid|Threads|Cpus_allowed_list):/;
+        var statusLines = statusText.split(/\r?\n/);
+        for (var stl = 0; stl < statusLines.length; stl++) {
+            var statusLine = statusLines[stl];
+            if (allowedStatus.test(statusLine)) {
+                var statusSep = statusLine.indexOf(':');
+                status[statusLine.slice(0, statusSep)] = statusLine.slice(statusSep + 1).trim();
+            }
+        }
+
+        var mapText = readText(procBase + '/maps', 1024 * 1024);
+        var mapLines = mapText.split(/\r?\n/);
+        var relevantMaps = [];
+        for (var mi = 0; mi < mapLines.length && relevantMaps.length < 100; mi++) {
+            if (/\/(?:usr\/)?lib\/.*(avb|ias|jack|commonapi|audiomanager|alsa|smartx)/i.test(mapLines[mi])) {
+                relevantMaps.push(mapLines[mi]);
+            }
+        }
+        processRows.push({
+            pid: pid,
+            comm: comm,
+            exe: exePath,
+            argv: argv,
+            status: status,
+            relevantMapCount: relevantMaps.length,
+            loadedLibraries: relevantMaps
+        });
+    }
+
+    // Search a narrow set of configuration roots for the four JACK settings
+    // observed in avb_streamhandler_app_someip. Only matching lines are exported.
+    var jackRoots = [
+        '/etc/ias', '/etc/avb', '/etc/commonapi', '/etc/audiomanager', '/etc/alsa',
+        '/usr/share/ias', '/usr/share/avb', '/usr/share/commonapi', '/usr/share/audiomanager'
+    ];
+    var jackConfig = [];
+    var configScanCount = 0;
+    function scanJackConfig(root, rel, depth) {
+        if (depth > 5 || configScanCount >= 256) return;
+        var dir = rel ? path.join(root, rel) : root;
+        var names;
+        try { names = fsMod.readdirSync(pHelper(dir)); } catch (e9) { return; }
+        names.sort();
+        for (var ci = 0; ci < names.length && configScanCount < 256; ci++) {
+            var cfgName = String(names[ci] || '');
+            if (!cfgName || cfgName === '.' || cfgName === '..' || cfgName.indexOf('..') !== -1) continue;
+            var cfgRel = rel ? path.join(rel, cfgName) : cfgName;
+            var cfgPath = path.join(root, cfgRel);
+            var cfgFull = pHelper(cfgPath);
+            var cfgStat;
+            try { cfgStat = typeof fsMod.lstatSync === 'function' ? fsMod.lstatSync(cfgFull) : fsMod.statSync(cfgFull); }
+            catch (e10) { continue; }
+            configScanCount++;
+            if (cfgStat.isSymbolicLink && cfgStat.isSymbolicLink()) continue;
+            if (cfgStat.isDirectory && cfgStat.isDirectory()) {
+                scanJackConfig(root, cfgRel, depth + 1);
+                continue;
+            }
+            if (!cfgStat.isFile || !cfgStat.isFile() || cfgStat.size > 256 * 1024) continue;
+            if (!/\.(conf|cfg|ini|json|xml|properties|txt)$/i.test(cfgName)) continue;
+            var cfgText = readText(cfgPath, 256 * 1024);
+            if (!cfgText) continue;
+            var cfgLines = cfgText.split(/\r?\n/);
+            var matches = [];
+            for (var cl = 0; cl < cfgLines.length; cl++) {
+                if (/local\.jack\.(clientname|samplerate|ringbuffer|framelength)\s*[:=]/i.test(cfgLines[cl])) {
+                    matches.push(cfgLines[cl].trim().slice(0, 300));
+                    if (matches.length >= 16) break;
+                }
+            }
+            if (matches.length) jackConfig.push({ path: cfgPath, entries: matches });
+        }
+    }
+    for (var jc = 0; jc < jackRoots.length; jc++) scanJackConfig(jackRoots[jc], '', 0);
+
+    // Read current unit state without starting/stopping services. Prioritise
+    // JACK/AVB units and cap systemctl calls so archive generation stays bounded.
+    var unitSeen = {};
+    unitNames = unitNames.filter(function (name) {
+        if (unitSeen[name]) return false;
+        unitSeen[name] = true;
+        return true;
+    });
+    unitNames.sort(function (a, b) {
+        function priority(name) {
+            if (/^jack/i.test(name)) return 0;
+            if (/^avb/i.test(name)) return 1;
+            if (/^audiomanager/i.test(name)) return 2;
+            if (/^ias/i.test(name)) return 3;
+            if (/^dlt/i.test(name)) return 4;
+            return 5;
+        }
+        var pa = priority(a), pb = priority(b);
+        if (pa !== pb) return pa - pb;
+        return a < b ? -1 : (a > b ? 1 : 0);
+    });
+    var systemdUnits = [];
+    var execFile = o.execFileSync;
+    if (typeof execFile !== 'function') {
+        try { execFile = require('child_process').execFileSync; } catch (e11) { execFile = null; }
+    }
+    var allowedProperties = ['Id', 'LoadState', 'ActiveState', 'SubState', 'MainPID', 'ExecMainStatus', 'FragmentPath', 'DropInPaths'];
+    for (var ui = 0; ui < unitNames.length; ui++) {
+        var unitName = unitNames[ui];
+        var unitRow = { unit: unitName, properties: {} };
+        if (ui >= 8) {
+            unitRow.error = 'query_limit';
+            systemdUnits.push(unitRow);
+            continue;
+        }
+        if (typeof execFile !== 'function') {
+            unitRow.error = 'execFileSync_unavailable';
+            systemdUnits.push(unitRow);
+            continue;
+        }
+        try {
+            var show = execFile('systemctl', [
+                'show', '--no-pager',
+                '--property=Id,LoadState,ActiveState,SubState,MainPID,ExecMainStatus,FragmentPath,DropInPaths',
+                unitName
+            ], { encoding: 'utf8', timeout: 500, maxBuffer: 32768, stdio: ['ignore', 'pipe', 'ignore'] });
+            var showLines = String(show || '').split(/\r?\n/);
+            for (var sl = 0; sl < showLines.length; sl++) {
+                var eq = showLines[sl].indexOf('=');
+                if (eq <= 0) continue;
+                var prop = showLines[sl].slice(0, eq);
+                if (allowedProperties.indexOf(prop) !== -1) unitRow.properties[prop] = showLines[sl].slice(eq + 1).slice(0, 512);
+            }
+        } catch (e12) {
+            unitRow.error = e12 && e12.code ? String(e12.code) : 'systemctl_failed';
+        }
+        systemdUnits.push(unitRow);
+    }
+
+    // DLT data is taken only from dedicated DLT directories, with strict file,
+    // depth, per-file and total archive limits.
+    var dltRoots = ['/var/log/dlt', '/run/dlt', '/var/lib/dlt', '/tmp/dlt'];
+    var dltFiles = [];
+    var dltScanned = 0;
+    function scanDlt(root, rel, depth) {
+        if (depth > 4 || dltScanned >= 256 || dltFiles.length >= 8) return;
+        var dir = rel ? path.join(root, rel) : root;
+        var names;
+        try { names = fsMod.readdirSync(pHelper(dir)); } catch (e13) { return; }
+        names.sort();
+        for (var di = 0; di < names.length && dltScanned < 256 && dltFiles.length < 8; di++) {
+            var dltName = String(names[di] || '');
+            if (!dltName || dltName === '.' || dltName === '..' || dltName.indexOf('..') !== -1) continue;
+            var dltRel = rel ? path.join(rel, dltName) : dltName;
+            var dltPath = path.join(root, dltRel);
+            var dltFull = pHelper(dltPath);
+            var dltStat;
+            try { dltStat = typeof fsMod.lstatSync === 'function' ? fsMod.lstatSync(dltFull) : fsMod.statSync(dltFull); }
+            catch (e14) { continue; }
+            dltScanned++;
+            if (dltStat.isSymbolicLink && dltStat.isSymbolicLink()) continue;
+            if (dltStat.isDirectory && dltStat.isDirectory()) {
+                scanDlt(root, dltRel, depth + 1);
+                continue;
+            }
+            if (!dltStat.isFile || !dltStat.isFile() || !/(avb|ias|jack|audio|smartx|audiomanager|mgu)/i.test(dltName) || !/\.(dlt|dltlog|log|txt)$/i.test(dltName)) continue;
+            if (dltStat.size > 2 * 1024 * 1024) {
+                skipped.push({ id: 'system/' + dltPath.replace(/^\/+/, ''), origPath: dltPath, size: dltStat.size, reason: 'dlt_file_too_large' });
+                continue;
+            }
+            if (addFile(dltPath, dltPath.replace(/^\/+/, ''), dltFull, dltStat)) {
+                dltFiles.push({ path: dltPath, archivePath: dltPath.replace(/^\/+/, ''), size: dltStat.size });
+            }
+        }
+    }
+    for (var dr = 0; dr < dltRoots.length; dr++) scanDlt(dltRoots[dr], '', 0);
+
+    var diagnostics = {
+        processCount: processRows.length,
+        processes: processRows,
+        systemdUnits: systemdUnits,
+        jackConfigMatches: jackConfig,
+        dltFiles: dltFiles,
+        libraryLinks: libraryLinks,
+        notes: [
+            'Process capture is restricted to known audio/AVB daemons; environ is not collected.',
+            'Loaded library paths are read from /proc/<pid>/maps; no ldd command or target binary is executed.',
+            'JACK config export contains only local.jack.clientname, samplerate, ringbuffer and framelength lines.',
+            'DLT collection is limited to dedicated DLT directories and eight files.'
+        ]
+    };
+
+    addGenerated('runtime/processes.json', { capturedAt: new Date().toISOString(), processes: processRows });
+    addGenerated('runtime/systemd-units.json', { capturedAt: new Date().toISOString(), units: systemdUnits });
+    addGenerated('runtime/jack-config.json', { capturedAt: new Date().toISOString(), matches: jackConfig });
+    addGenerated('runtime/library-links.json', { capturedAt: new Date().toISOString(), links: libraryLinks });
+    addGenerated('runtime/dlt-index.json', { capturedAt: new Date().toISOString(), files: dltFiles });
+
+    files.sort(function (a, b) {
+        if (a.archivePath !== b.archivePath) return a.archivePath < b.archivePath ? -1 : 1;
+        return 0;
+    });
+    return { files: files, skipped: skipped, totalBytes: totalBytes, diagnostics: diagnostics };
+}
 function writeOctal(buf, off, len, val) {
     var s = Math.max(0, Math.floor(Number(val) || 0)).toString(8);
     var width = len - 1;
@@ -423,7 +754,7 @@ function buildTarGz(collection, fsMod, options) {
         var f = list[i];
         var data;
         try {
-            data = mod.readFileSync(f.fullPath);
+            data = f.data !== undefined ? (Buffer.isBuffer(f.data) ? f.data : Buffer.from(f.data)) : mod.readFileSync(f.fullPath);
         } catch (e) {
             skipped.push({ id: f.id, origPath: f.origPath, size: f.size, reason: 'read_failed' });
             continue;
@@ -498,6 +829,9 @@ function buildHtml(data) {
             '<span class="isize ' + runtimeClass + '">' + escapeHtml(runtimeStatus) + '</span></div>';
     }
     runtimeHtml += '</div>';
+    var runtimeDiag = runtimeBins.diagnostics || {};
+    runtimeHtml += '<div class="item"><span class="iname">Runtime snapshot: processes / systemd / JACK keys / DLT files / resolved library links</span>' +
+        '<span class="isize">' + escapeHtml((runtimeDiag.processCount || 0) + ' / ' + ((runtimeDiag.systemdUnits || []).length) + ' / ' + ((runtimeDiag.jackConfigMatches || []).length) + ' / ' + ((runtimeDiag.dltFiles || []).length) + ' / ' + ((runtimeDiag.libraryLinks || []).length)) + '</span></div>';
     var combined = '=== ENGINE LOG ===\n' + engineLog + '\n\n=== AVB DIAG ===\n' + avbDiag + '\n\n=== RAM / AVB TEST ===\n' + ramAvbTestLog;
 
     var binsHtml = '';
@@ -576,6 +910,7 @@ function WifiLogServer(opts) {
     this.getProbeJson = o.getProbeJson || function () { return '{}'; };
     this.pathHelper = typeof o.pathHelper === 'function' ? o.pathHelper : function (p) { return p; };
     this.fsMod = o.fsMod || fs;
+    this.execFileSync = o.execFileSync || null;
     this.resolveAddresses = o.resolveAddresses || ownAddresses;
     this.log = o.log || { info: function () {}, warn: function () {} };
     this.server = null;
@@ -613,7 +948,7 @@ WifiLogServer.prototype._handleRequest = function (req, res) {
     if (pathname === '/') {
         var addrInfo = this.resolveAddresses();
         var bins = collectConfigFiles({ fsMod: this.fsMod, pathHelper: this.pathHelper });
-        var runtimeBins = collectSystemBinaryFiles({ fsMod: this.fsMod, pathHelper: this.pathHelper });
+        var runtimeBins = collectSystemBinaryFiles({ fsMod: this.fsMod, pathHelper: this.pathHelper, execFileSync: this.execFileSync });
         var html = buildHtml({
             addrs: addrInfo.all,
             engineLog: this.getEngineLog(),
@@ -655,7 +990,7 @@ WifiLogServer.prototype._handleRequest = function (req, res) {
         }, null, 2), 'application/json; charset=utf-8');
     }
     if (pathname === '/system-binaries.json') {
-        var runtimeInv = collectSystemBinaryFiles({ fsMod: this.fsMod, pathHelper: this.pathHelper });
+        var runtimeInv = collectSystemBinaryFiles({ fsMod: this.fsMod, pathHelper: this.pathHelper, execFileSync: this.execFileSync });
         var runtimePubFiles = [];
         for (var ri = 0; ri < runtimeInv.files.length; ri++) {
             var runtimeItem = runtimeInv.files[ri];
@@ -666,12 +1001,13 @@ WifiLogServer.prototype._handleRequest = function (req, res) {
             count: runtimePubFiles.length,
             totalBytes: runtimeInv.totalBytes,
             files: runtimePubFiles,
-            skipped: runtimeInv.skipped
+            skipped: runtimeInv.skipped,
+            diagnostics: runtimeInv.diagnostics
         }, null, 2), 'application/json; charset=utf-8');
     }
     if (pathname === '/system-binaries.tar.gz') {
         try {
-            var runtimeCol = collectSystemBinaryFiles({ fsMod: this.fsMod, pathHelper: this.pathHelper });
+            var runtimeCol = collectSystemBinaryFiles({ fsMod: this.fsMod, pathHelper: this.pathHelper, execFileSync: this.execFileSync });
             var runtimeGz = buildTarGz(runtimeCol, this.fsMod, {
                 title: 'ASD-20D AVB Runtime + RAM Gateway Files Archive',
                 maxTotalBytes: MAX_SYSTEM_TOTAL_BYTES

@@ -33,6 +33,7 @@ var SYSTEM_BINARIES = [
     { path: '/usr/bin/AudioManager', archivePath: 'usr/bin/AudioManager' },
     { path: '/usr/bin/AVBSourceSinkController', archivePath: 'usr/bin/AVBSourceSinkController' },
     { path: '/usr/bin/avb_streamhandler_app_someip', archivePath: 'usr/bin/avb_streamhandler_app_someip' },
+    { path: '/usr/bin/jackd', archivePath: 'usr/bin/jackd' },
     { path: '/usr/lib/audiomanager/control/libPluginControlInterfaceBMW.so', archivePath: 'usr/lib/audiomanager/control/libPluginControlInterfaceBMW.so' },
     { path: '/usr/lib/pluginias-media_transport-avb_configuration_bmw_mgu_harman.so', archivePath: 'usr/lib/pluginias-media_transport-avb_configuration_bmw_mgu_harman.so' },
     { path: '/usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so', archivePath: 'usr/lib/libcom.intel.ias.media_transport.avb_control.proxy.someip.so' },
@@ -278,6 +279,76 @@ function collectSystemBinaryFiles(opts) {
             mtimeSec: st.mtime ? Math.floor(st.mtime.getTime() / 1000) : 0
         });
         totalBytes += size;
+    }
+
+    // Discover JACK/CommonAPI interface definitions and JACK systemd units.
+    // Keep the scan bounded to likely deployment locations; never follow symlinks.
+    var scanRoots = [
+        { root: '/usr/share/commonapi', mode: 'fidl' },
+        { root: '/usr/share/avb', mode: 'fidl' },
+        { root: '/usr/share/ias', mode: 'fidl' },
+        { root: '/usr/share/audiomanager', mode: 'fidl' },
+        { root: '/usr/lib/commonapi', mode: 'fidl' },
+        { root: '/usr/lib/avb', mode: 'fidl' },
+        { root: '/usr/lib/ias', mode: 'fidl' },
+        { root: '/usr/lib/systemd/system', mode: 'unit' },
+        { root: '/lib/systemd/system', mode: 'unit' },
+        { root: '/etc/systemd/system', mode: 'unit' }
+    ];
+    var discovered = {};
+    var scanCount = 0;
+    function scanDir(root, rel, depth, mode) {
+        if (depth > 7 || scanCount >= 512) return;
+        var dirPath = rel ? path.join(root, rel) : root;
+        var fullDir = pHelper(dirPath);
+        var names;
+        try { names = fsMod.readdirSync(fullDir); } catch (e) { return; }
+        names.sort();
+        for (var si = 0; si < names.length && scanCount < 512; si++) {
+            var name = names[si];
+            if (!name || name === '.' || name === '..') continue;
+            var childRel = rel ? path.join(rel, name) : name;
+            var childPath = path.join(root, childRel);
+            var fullChild = pHelper(childPath);
+            var lst;
+            try {
+                if (typeof fsMod.lstatSync === 'function') lst = fsMod.lstatSync(fullChild);
+                else lst = fsMod.statSync(fullChild);
+            } catch (e2) { continue; }
+            scanCount++;
+            if (lst.isSymbolicLink && lst.isSymbolicLink()) continue;
+            if (lst.isDirectory && lst.isDirectory()) {
+                scanDir(root, childRel, depth + 1, mode);
+                continue;
+            }
+            if (!lst.isFile || !lst.isFile()) continue;
+            var lower = name.toLowerCase();
+            var match = mode === 'fidl'
+                ? (/\\.(fidl|fdepl)$/.test(lower))
+                : (/^jack[^/]*\\.service$/.test(lower));
+            if (!match || discovered[childPath]) continue;
+            discovered[childPath] = true;
+            var fileSize = typeof lst.size === 'number' ? lst.size : 0;
+            var archiveName = childPath.replace(/^\\/+/, '');
+            if (fileSize > MAX_SYSTEM_FILE_BYTES || totalBytes + fileSize > MAX_SYSTEM_TOTAL_BYTES || files.length >= MAX_FILES) {
+                skipped.push({ id: 'system/' + archiveName, origPath: childPath, size: fileSize, reason: 'scan_limit' });
+                continue;
+            }
+            files.push({
+                id: 'system/' + archiveName,
+                tag: 'system',
+                name: name,
+                origPath: childPath,
+                archivePath: archiveName,
+                fullPath: fullChild,
+                size: fileSize,
+                mtimeSec: lst.mtime ? Math.floor(lst.mtime.getTime() / 1000) : 0
+            });
+            totalBytes += fileSize;
+        }
+    }
+    for (var sr = 0; sr < scanRoots.length; sr++) {
+        scanDir(scanRoots[sr].root, '', 0, scanRoots[sr].mode);
     }
 
     return { files: files, skipped: skipped, totalBytes: totalBytes };

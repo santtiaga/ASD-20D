@@ -762,7 +762,7 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         assert.ok(runtimeEntries.includes('proc/4242/maps.txt'));
         const runtimeManifest = execFileSync('tar', ['-xOzf', tmpArchive, 'manifest.txt'], { encoding: 'utf8' });
         assert.match(runtimeManifest, /sha256=[a-f0-9]{64}/);
-        assert.deepEqual(runtimeEntries, runtimeFixtures.concat(ramGatewayFixtures).map((f) => f[0]).concat(['usr/share/commonapi/avb_control.fidl', 'usr/share/commonapi/avb_control.fdepl', 'etc/systemd/system/jackd.service', 'manifest.txt']).sort());
+        assert.deepEqual(runtimeEntries, runtimeFixtures.concat(ramGatewayFixtures).map((f) => f[0]).concat(['usr/share/commonapi/avb_control.fidl', 'usr/share/commonapi/avb_control.fdepl', 'etc/systemd/system/jackd.service', 'proc/4242/comm.txt', 'proc/4242/cmdline.txt', 'proc/4242/status.txt', 'proc/4242/maps.txt', 'manifest.txt']).sort());
         const audioManagerBytes = execFileSync('tar', ['-xOf', tmpArchive, 'usr/bin/AudioManager']);
         assert.deepEqual(audioManagerBytes, runtimeFixtures[0][1]);
         const domainRamBytes = execFileSync('tar', ['-xOf', tmpArchive, 'usr/share/audiomanager/DOMAIN_RAM.bin']);

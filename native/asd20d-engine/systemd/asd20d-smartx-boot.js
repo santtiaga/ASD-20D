@@ -24,7 +24,7 @@ var childProcess = require('child_process');
 var fs = require('fs');
 var path = require('path');
 
-var VERSION = '0.5.0';
+var VERSION = '0.5.1';
 
 var SHM_SIZE = 256;
 var SHM_MAGIC = 0x58534441; // "ADSX" LE
@@ -54,6 +54,7 @@ var DEFAULT_PATHS = {
 };
 
 var DEFAULT_STATE = {
+    version: '',
     enabled: true,
     lowlatProfile: 'fast',
     maxMixGain: 0.70,
@@ -134,6 +135,7 @@ function mergeDefaultState(raw) {
     var strikes = Math.floor(Number(src.unconfirmedBoots));
     if (!isFinite(strikes) || strikes < 0) strikes = 0;
     return {
+        version: typeof src.version === 'string' ? src.version : '',
         enabled: typeof src.enabled === 'boolean' ? src.enabled : DEFAULT_STATE.enabled,
         lowlatProfile: profile,
         maxMixGain: gain,
@@ -308,9 +310,18 @@ function setupIsolatedPluginDir(runDir, pluginSrc, fsMod) {
         var entryPath = path.join(pluginsDir, entries[i]);
         try { f.unlinkSync(entryPath); } catch (e2) {}
     }
-    var linkPath = path.join(pluginsDir, 'libasd20d_smartx_plugin.so');
-    f.symlinkSync(pluginSrc, linkPath);
-    return { pluginsDir: pluginsDir, linkPath: linkPath };
+    var dstPath = path.join(pluginsDir, 'libasd20d_smartx_plugin.so');
+    // Stage temp file in runDir (outside plugins/) so plugins/ NEVER holds stray files.
+    // Must be a regular file (DT_REG), NOT a symlink: Intel SmartX 4.0.23
+    // IasModuleLoader::loadModules() has a bug (`if (realpath(...) != NULL) continue;`)
+    // that silently skips every valid DT_LNK symlink.
+    var tmpPath = path.join(runDir, '.libasd20d_smartx_plugin.so.tmp.' + String(process.pid));
+    var data = f.readFileSync(pluginSrc);
+    f.writeFileSync(tmpPath, data);
+    try { f.chmodSync(tmpPath, 0o755); } catch (e3) {}
+    f.renameSync(tmpPath, dstPath);
+    try { f.chmodSync(dstPath, 0o755); } catch (e4) {}
+    return { pluginsDir: pluginsDir, pluginPath: dstPath, linkPath: dstPath };
 }
 
 function buildPluginConf(cfg, state) {
@@ -384,6 +395,62 @@ function isPluginMapped(pid, procDir, fsMod) {
     }
 }
 
+function readProcCmdline(pid, procDir, fsMod) {
+    var f = fsMod || fs;
+    if (!pid || pid <= 0) return '';
+    try {
+        var raw = f.readFileSync(path.join(procDir, String(pid), 'cmdline'), 'utf8');
+        return String(raw || '').replace(/\0+/g, ' ').trim();
+    } catch (e) {
+        return '';
+    }
+}
+
+function readProcSmartxEnv(pid, procDir, fsMod) {
+    var f = fsMod || fs;
+    var out = {};
+    if (!pid || pid <= 0) return out;
+    var allowed = {
+        AUDIO_PLUGIN_DIR: true,
+        ASD20D_PLUGIN_CONF: true,
+        ASD20D_SMARTX_BIN: true
+    };
+    try {
+        var raw = f.readFileSync(path.join(procDir, String(pid), 'environ'), 'utf8');
+        var parts = String(raw || '').split('\0');
+        for (var i = 0; i < parts.length; i++) {
+            var entry = parts[i];
+            var eq = entry.indexOf('=');
+            if (eq <= 0) continue;
+            var k = entry.slice(0, eq);
+            if (allowed[k]) out[k] = entry.slice(eq + 1);
+        }
+    } catch (e) {}
+    return out;
+}
+
+function readProcLoadedPlugins(pid, procDir, fsMod) {
+    var f = fsMod || fs;
+    var seen = {};
+    var out = [];
+    if (!pid || pid <= 0) return out;
+    try {
+        var maps = f.readFileSync(path.join(procDir, String(pid), 'maps'), 'utf8');
+        var lines = String(maps || '').split(/\r?\n/);
+        for (var i = 0; i < lines.length; i++) {
+            var m = /(\/\S+\.so(?:\.\S+)?)\s*$/.exec(lines[i]);
+            if (!m) continue;
+            var p = m[1];
+            if (!/plugin|mixer|asd20d|smartx/i.test(p)) continue;
+            if (seen[p]) continue;
+            seen[p] = true;
+            out.push(p);
+            if (out.length >= 20) break;
+        }
+    } catch (e) {}
+    return out;
+}
+
 function prepare(opts) {
     var cfg = resolveOpts(opts);
     var f = cfg.fsMod;
@@ -415,6 +482,7 @@ function prepare(opts) {
         reason: '',
         paths: {
             pluginSrc: cfg.pluginSrc,
+            pluginFile: '',
             pluginLink: '',
             pluginConf: '',
             shmPath: cfg.shmPath,
@@ -427,6 +495,18 @@ function prepare(opts) {
     if (f.existsSync(cfg.safeModeFile) && !f.existsSync(cfg.safeModeLifted)) {
         status.reason = 'mgu_deploy_safe_mode';
         return writeStatus(cfg.runDir, status, f);
+    }
+
+    // 1b. Reset boot-guard strikes on version upgrade (unless manually disabled).
+    if (state.version !== VERSION && state.disabledReason !== 'manual_disable') {
+        state.version = VERSION;
+        state.enabled = true;
+        state.unconfirmedBoots = 0;
+        state.disabledReason = '';
+        saveState(cfg.stateFile, state, f);
+        status.enabled = true;
+        status.unconfirmedBoots = 0;
+        status.disabledReason = '';
     }
 
     // 2. Respect explicit disable or prior auto-disable.
@@ -476,9 +556,10 @@ function prepare(opts) {
         return writeStatus(cfg.runDir, status, f);
     }
 
-    // 5. Create isolated AUDIO_PLUGIN_DIR containing ONLY libasd20d_smartx_plugin.so.
+    // 5. Create isolated AUDIO_PLUGIN_DIR containing ONLY libasd20d_smartx_plugin.so (regular file).
     var pluginDirInfo = setupIsolatedPluginDir(cfg.runDir, cfg.pluginSrc, f);
-    status.paths.pluginLink = pluginDirInfo.linkPath;
+    status.paths.pluginFile = pluginDirInfo.pluginPath;
+    status.paths.pluginLink = pluginDirInfo.pluginPath;
 
     // 6. Write runtime plugin.conf.
     var pluginConfPath = path.join(cfg.runDir, 'plugin.conf');
@@ -575,6 +656,10 @@ function confirm(opts) {
     status.alsaState = alsaState;
     status.avbssState = avbssState;
     status.pluginLoaded = pluginLoaded;
+    status.alsaCmdline = readProcCmdline(alsaState.MainPID, cfg.procDir, f);
+    status.avbssCmdline = readProcCmdline(avbssState.MainPID, cfg.procDir, f);
+    status.alsaEnv = readProcSmartxEnv(alsaState.MainPID, cfg.procDir, f);
+    status.loadedPlugins = readProcLoadedPlugins(alsaState.MainPID, cfg.procDir, f);
 
     if (!wasArmed) {
         status.confirmed = false;
@@ -598,6 +683,7 @@ function confirm(opts) {
         alsaState.SubState === 'running' &&
         alsaState.NRestarts === 0 &&
         pluginLoaded) {
+        state.version = VERSION;
         state.unconfirmedBoots = 0;
         state.confirmedBootId = bootId;
         state.disabledReason = '';

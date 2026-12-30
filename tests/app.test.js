@@ -882,18 +882,18 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     }
 });
 
-test('mgu-repo.json v0.5.0 schema: 1 integrity, app v0.5.0, engine v0.5.0, on-car oap-sdk build, and renderd tools', () => {
+test('mgu-repo.json v0.5.1 schema: 1 integrity, app v0.5.1, engine v0.5.1, on-car oap-sdk build, and renderd tools', () => {
     const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
     const appJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
     assert.equal(repo.schema, 1);
-    assert.equal(appJson.version, '0.5.0');
-    assert.equal(appJson.requires['asd20d-engine'], '0.5.0');
+    assert.equal(appJson.version, '0.5.1');
+    assert.equal(appJson.requires['asd20d-engine'], '0.5.1');
     const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
     const appComp = repo.components.find((c) => c.id === 'asd20d');
     assert.ok(engineComp && appComp);
-    assert.equal(engineComp.version, '0.5.0');
+    assert.equal(engineComp.version, '0.5.1');
     assert.equal(appComp.requires['mgu-deploy'], '0.6.1');
-    assert.equal(appComp.requires['asd20d-engine'], '0.5.0');
+    assert.equal(appComp.requires['asd20d-engine'], '0.5.1');
     assert.equal(appComp.requires['idrive7-renderd'], '2.1.19');
     assert.equal(appComp.requires['mgu-inputgate'], '1.1.0');
     assert.equal(appComp.build.python, 'kit/tools/build.py');
@@ -904,7 +904,7 @@ test('mgu-repo.json v0.5.0 schema: 1 integrity, app v0.5.0, engine v0.5.0, on-ca
     assert.ok(fs.existsSync(path.join(ROOT, 'kit', 'renderd', 'prebuilt', 'mgu-renderd')));
 });
 
-test('asd20d-engine v0.5.0 systemd units, drop-ins, component.json, postInstall, fw helper, and ELF ABI compatibility for MGU', () => {
+test('asd20d-engine v0.5.1 systemd units, drop-ins, component.json, postInstall, fw helper, and ELF ABI compatibility for MGU', () => {
     const { execFileSync } = require('child_process');
     const prebuiltDir = path.join(ROOT, 'native', 'asd20d-engine', 'prebuilt');
     const svc = fs.readFileSync(path.join(prebuiltDir, 'asd20d-engine.service'), 'utf8');
@@ -924,7 +924,7 @@ test('asd20d-engine v0.5.0 systemd units, drop-ins, component.json, postInstall,
     assert.ok(bootSvc.includes('ExecStart=-/usr/bin/node /var/opt/asd20d-engine/current/asd20d-smartx-boot.js prepare'));
 
     const comp = JSON.parse(fs.readFileSync(path.join(prebuiltDir, 'component.json'), 'utf8'));
-    assert.equal(comp.version, '0.5.0');
+    assert.equal(comp.version, '0.5.1');
     assert.notEqual(comp.keepRunning, true, 'component.json must not set keepRunning: true');
     assert.ok(Array.isArray(comp.postInstall) && comp.postInstall.includes('asd20d-engine-postinstall.sh'));
     for (const reqFile of ['asd20d-engine', 'libasd20d_smartx_plugin.so', 'asd20d-smartx-boot.js', 'mgu-lowlat-patch.js', 'asd20d-fw.sh']) {
@@ -1458,7 +1458,11 @@ test('asd20d-smartx-boot.js prepare/confirm, SHM pre-init, isolated plugins dir,
         fs.writeFileSync(passwdFile, 'nobody:x:65534:65534::/:/bin/sh\n');
         fs.writeFileSync(groupFile, 'ent_audio:x:4030:\n');
         fs.mkdirSync(path.join(procDir, '1234'), { recursive: true });
-        fs.writeFileSync(path.join(procDir, '1234', 'maps'), '7f0000-7f1000 r-xp 0 0 0 /var/opt/asd20d-engine/current/libasd20d_smartx_plugin.so\n');
+        fs.mkdirSync(path.join(procDir, '2345'), { recursive: true });
+        fs.writeFileSync(path.join(procDir, '1234', 'cmdline'), '/usr/bin/AlsaRoutingAdapters\0-p\0/run/asd20d-smartx/SmartXMGU.bin\0-s\0');
+        fs.writeFileSync(path.join(procDir, '1234', 'environ'), 'PATH=/usr/bin\0AUDIO_PLUGIN_DIR=' + path.join(runDir, 'plugins') + '\0ASD20D_PLUGIN_CONF=' + path.join(runDir, 'plugin.conf') + '\0ASD20D_SMARTX_BIN=/run/asd20d-smartx/SmartXMGU.bin\0SECRET_TOKEN=must_not_leak\0');
+        fs.writeFileSync(path.join(procDir, '1234', 'maps'), '7f0000-7f1000 r-xp 0 0 0 /run/asd20d-smartx/plugins/libasd20d_smartx_plugin.so\n7f2000-7f3000 r-xp 0 0 0 /opt/audio/plugin/libAlsaRoutingAdaptersMixerPlugin.so\n7f4000-7f5000 r-xp 0 0 0 /lib/libc-2.25.so\n');
+        fs.writeFileSync(path.join(procDir, '2345', 'cmdline'), '/usr/bin/AVBSourceSinkController\0-p\0/run/asd20d-smartx/AVBSourceSinkMGU.bin\0-S\0MGU\0');
 
         let chowned = null;
         const makeOpts = (extra) => Object.assign({
@@ -1475,6 +1479,7 @@ test('asd20d-smartx-boot.js prepare/confirm, SHM pre-init, isolated plugins dir,
 
         // 1. Happy path prepare()
         const st1 = boot.prepare(makeOpts());
+        assert.equal(st1.version, '0.5.1');
         assert.equal(st1.armed, true);
         assert.equal(st1.reason, 'armed');
         assert.equal(st1.lowlatApplied, true);
@@ -1483,11 +1488,16 @@ test('asd20d-smartx-boot.js prepare/confirm, SHM pre-init, isolated plugins dir,
         assert.equal(st1.shmInitialized, true);
         assert.equal(st1.unconfirmedBoots, 1);
 
-        // Verify isolated AUDIO_PLUGIN_DIR contains ONLY libasd20d_smartx_plugin.so symlink
+        // Verify isolated AUDIO_PLUGIN_DIR contains ONLY regular file libasd20d_smartx_plugin.so (mode 0755, NOT symlink)
         const plugEntries = fs.readdirSync(path.join(runDir, 'plugins'));
         assert.deepEqual(plugEntries, ['libasd20d_smartx_plugin.so']);
-        assert.equal(fs.lstatSync(path.join(runDir, 'plugins', 'libasd20d_smartx_plugin.so')).isSymbolicLink(), true);
-        assert.equal(fs.readlinkSync(path.join(runDir, 'plugins', 'libasd20d_smartx_plugin.so')), pluginSrc);
+        const plugCopyPath = path.join(runDir, 'plugins', 'libasd20d_smartx_plugin.so');
+        const plugStat = fs.lstatSync(plugCopyPath);
+        assert.equal(plugStat.isFile(), true, 'plugin must be a regular DT_REG file (SmartX skips symlinks)');
+        assert.equal(plugStat.isSymbolicLink(), false, 'plugin must NOT be a symlink');
+        assert.equal(plugStat.mode & 0o777, 0o755);
+        assert.deepEqual(fs.readFileSync(plugCopyPath), fakeElf);
+        assert.equal(st1.paths.pluginFile, plugCopyPath);
 
         // Verify plugin.conf & SHM 256-byte header
         const plugConf = fs.readFileSync(path.join(runDir, 'plugin.conf'), 'utf8');
@@ -1512,14 +1522,54 @@ test('asd20d-smartx-boot.js prepare/confirm, SHM pre-init, isolated plugins dir,
         assert.equal(fs.existsSync(path.join(runDir, 'SmartXMGU.bin')), true);
         assert.equal(fs.existsSync(path.join(runDir, 'AVBSourceSinkMGU.bin')), true);
 
-        // 2. Confirm healthy resets unconfirmedBoots to 0
+        // 2. Confirm healthy resets unconfirmedBoots to 0 and records enriched diagnostics (no secrets)
         const cf1 = boot.confirm(makeOpts());
         assert.equal(cf1.confirmed, true);
         assert.equal(cf1.pluginLoaded, true);
         assert.equal(cf1.unconfirmedBoots, 0);
+        assert.equal(cf1.alsaCmdline, '/usr/bin/AlsaRoutingAdapters -p /run/asd20d-smartx/SmartXMGU.bin -s');
+        assert.equal(cf1.avbssCmdline, '/usr/bin/AVBSourceSinkController -p /run/asd20d-smartx/AVBSourceSinkMGU.bin -S MGU');
+        assert.equal(cf1.alsaEnv.AUDIO_PLUGIN_DIR, path.join(runDir, 'plugins'));
+        assert.equal(cf1.alsaEnv.SECRET_TOKEN, undefined);
+        assert.ok(cf1.loadedPlugins.includes('/run/asd20d-smartx/plugins/libasd20d_smartx_plugin.so'));
+        assert.ok(cf1.loadedPlugins.includes('/opt/audio/plugin/libAlsaRoutingAdaptersMixerPlugin.so'));
+        assert.equal(cf1.loadedPlugins.some((p) => p.includes('libc')), false);
         assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).unconfirmedBoots, 0);
 
-        // 3. Safe-mode bypass removes stale env files and stays disarmed
+        // 3. Upgrade from v0.5.0 state (2 strikes, auto-disabled) resets strikes and arms v0.5.1
+        fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+        fs.writeFileSync(stateFile, JSON.stringify({
+            enabled: false,
+            lowlatProfile: 'fast',
+            maxMixGain: 0.70,
+            unconfirmedBoots: 2,
+            lastBootId: 'old-v050-boot',
+            confirmedBootId: '',
+            disabledReason: 'boot_guard_2_strikes'
+        }));
+        fs.writeFileSync(bootIdFile, 'boot-v051-upgrade\n');
+        const stUpgrade = boot.prepare(makeOpts());
+        assert.equal(stUpgrade.armed, true);
+        assert.equal(stUpgrade.enabled, true);
+        assert.equal(stUpgrade.unconfirmedBoots, 1);
+        assert.equal(stUpgrade.disabledReason, '');
+
+        // 3b. manual_disable is preserved across version upgrades
+        fs.writeFileSync(stateFile, JSON.stringify({
+            version: '0.5.0',
+            enabled: false,
+            lowlatProfile: 'fast',
+            maxMixGain: 0.70,
+            unconfirmedBoots: 0,
+            disabledReason: 'manual_disable'
+        }));
+        const stManual = boot.prepare(makeOpts());
+        assert.equal(stManual.armed, false);
+        assert.equal(stManual.enabled, false);
+        assert.equal(stManual.reason, 'manual_disable');
+
+        // 4. Safe-mode bypass removes stale env files and stays disarmed
+        boot.setEnabled('fast', makeOpts());
         fs.writeFileSync(safeModeFile, '1');
         const stSafe = boot.prepare(makeOpts());
         assert.equal(stSafe.armed, false);
@@ -1528,14 +1578,14 @@ test('asd20d-smartx-boot.js prepare/confirm, SHM pre-init, isolated plugins dir,
         assert.equal(fs.existsSync(path.join(runDir, 'avbsourcesinkcontroller.env')), false);
         fs.unlinkSync(safeModeFile);
 
-        // 4. Invalid ELF preflight refuses to arm
+        // 5. Invalid ELF preflight refuses to arm
         fs.writeFileSync(pluginSrc, Buffer.from('not-an-elf'));
         const stBadElf = boot.prepare(makeOpts());
         assert.equal(stBadElf.armed, false);
         assert.equal(stBadElf.reason, 'preflight_failed:invalid_plugin_elf');
         fs.writeFileSync(pluginSrc, fakeElf);
 
-        // 5. 2-strike boot guard auto-disables on 3rd unconfirmed boot
+        // 6. 2-strike boot guard auto-disables on 3rd unconfirmed boot
         boot.setEnabled('fast', makeOpts());
         fs.writeFileSync(bootIdFile, 'boot-strike-1\n');
         assert.equal(boot.prepare(makeOpts()).unconfirmedBoots, 1);
@@ -1548,7 +1598,7 @@ test('asd20d-smartx-boot.js prepare/confirm, SHM pre-init, isolated plugins dir,
         assert.equal(stTripped.reason, 'boot_guard_2_strikes');
         assert.equal(fs.existsSync(path.join(runDir, 'alsaroutingadapters.env')), false);
 
-        // 6. enable() / confirm() crash auto-disarms immediately
+        // 7. enable() / confirm() crash auto-disarms immediately
         boot.setEnabled('ultra', makeOpts());
         fs.writeFileSync(bootIdFile, 'boot-crash-1\n');
         assert.equal(boot.prepare(makeOpts()).armed, true);
@@ -1560,7 +1610,7 @@ test('asd20d-smartx-boot.js prepare/confirm, SHM pre-init, isolated plugins dir,
         assert.equal(cfCrash.disabledReason, 'alsaroutingadapters_crash');
         assert.equal(fs.existsSync(path.join(runDir, 'alsaroutingadapters.env')), false);
 
-        // 7. disable() and disarm() helpers
+        // 8. disable() and disarm() helpers
         boot.setEnabled('off', makeOpts());
         assert.equal(boot.prepare(makeOpts()).lowlatApplied, false);
         assert.equal(boot.disarm(makeOpts()).disarmed, true);

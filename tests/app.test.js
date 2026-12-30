@@ -882,18 +882,18 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     }
 });
 
-test('mgu-repo.json v0.5.2 schema: 1 integrity, app v0.5.2, engine v0.5.2, on-car oap-sdk build, and renderd tools', () => {
+test('mgu-repo.json v0.5.3 schema: 1 integrity, app v0.5.3, engine v0.5.3, on-car oap-sdk build, and renderd tools', () => {
     const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
     const appJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
     assert.equal(repo.schema, 1);
-    assert.equal(appJson.version, '0.5.2');
-    assert.equal(appJson.requires['asd20d-engine'], '0.5.2');
+    assert.equal(appJson.version, '0.5.3');
+    assert.equal(appJson.requires['asd20d-engine'], '0.5.3');
     const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
     const appComp = repo.components.find((c) => c.id === 'asd20d');
     assert.ok(engineComp && appComp);
-    assert.equal(engineComp.version, '0.5.2');
+    assert.equal(engineComp.version, '0.5.3');
     assert.equal(appComp.requires['mgu-deploy'], '0.6.1');
-    assert.equal(appComp.requires['asd20d-engine'], '0.5.2');
+    assert.equal(appComp.requires['asd20d-engine'], '0.5.3');
     assert.equal(appComp.requires['idrive7-renderd'], '2.1.19');
     assert.equal(appComp.requires['mgu-inputgate'], '1.1.0');
     assert.equal(appComp.build.python, 'kit/tools/build.py');
@@ -904,7 +904,7 @@ test('mgu-repo.json v0.5.2 schema: 1 integrity, app v0.5.2, engine v0.5.2, on-ca
     assert.ok(fs.existsSync(path.join(ROOT, 'kit', 'renderd', 'prebuilt', 'mgu-renderd')));
 });
 
-test('asd20d-engine v0.5.2 systemd units, drop-ins, component.json, postInstall, fw helper, and ELF ABI compatibility for MGU', () => {
+test('asd20d-engine v0.5.3 systemd units, drop-ins, component.json, postInstall, fw helper, and ELF ABI compatibility for MGU', () => {
     const { execFileSync } = require('child_process');
     const prebuiltDir = path.join(ROOT, 'native', 'asd20d-engine', 'prebuilt');
     const svc = fs.readFileSync(path.join(prebuiltDir, 'asd20d-engine.service'), 'utf8');
@@ -924,7 +924,7 @@ test('asd20d-engine v0.5.2 systemd units, drop-ins, component.json, postInstall,
     assert.ok(bootSvc.includes('ExecStart=-/usr/bin/node /var/opt/asd20d-engine/current/asd20d-smartx-boot.js prepare'));
 
     const comp = JSON.parse(fs.readFileSync(path.join(prebuiltDir, 'component.json'), 'utf8'));
-    assert.equal(comp.version, '0.5.2');
+    assert.equal(comp.version, '0.5.3');
     assert.notEqual(comp.keepRunning, true, 'component.json must not set keepRunning: true');
     assert.ok(Array.isArray(comp.postInstall) && comp.postInstall.includes('asd20d-engine-postinstall.sh'));
     for (const reqFile of ['asd20d-engine', 'libasd20d_smartx_plugin.so', 'asd20d-smartx-boot.js', 'mgu-lowlat-patch.js', 'asd20d-fw.sh']) {
@@ -1135,9 +1135,11 @@ test('tools/mgu-lowlat-patch.js patches protobuf configs idempotently and restor
     }
 });
 
-test('mode 5 (SmartX Plugin) encodes cleanly and skips AudioManager route stealing', () => {
+test('mode 5 (SmartX Plugin) auto-wakes OAPGenericMedia when idle, skips when running, and yields cleanly on preemption', async () => {
     const client = require(path.join(APP_DIR, 'client.js'));
     const ui = require(path.join(APP_DIR, 'ui_mgu22.js'));
+    const routeMod = require(path.join(APP_DIR, 'route.js'));
+    const mainMod = require(path.join(APP_DIR, 'main.js'));
     const appJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
     const outSetting = appJson.settings.find((s) => s.key === 'output_mode');
     assert.ok(outSetting.options.some((o) => o[0] === 5 && /SmartX Plugin/i.test(o[1])));
@@ -1146,14 +1148,100 @@ test('mode 5 (SmartX Plugin) encodes cleanly and skips AudioManager route steali
     assert.equal(pkt.length, 48);
     assert.equal(pkt[27], 5);
 
-    const route = { ownedId: 0, state: 'idle', busy: false, reusedSource: 0, why: '', connectCalls: 0,
-        connect() { this.connectCalls++; return Promise.resolve(true); },
-        disconnect() { return Promise.resolve(); }
+    const makeSettings = () => {
+        const vals = { output_mode: 5, volume: 55 };
+        return { get: (k) => vals[k], set: (k, v) => { vals[k] = v; } };
     };
-    const mainSrc = fs.readFileSync(path.join(APP_DIR, 'main.js'), 'utf8');
-    assert.ok(mainSrc.includes('mode === 1 || mode === 3 || mode === 5'), 'mode 5 must not call route.connect()');
-    assert.ok(mainSrc.includes('% 6'), 'cycleOutput must cycle through all 6 modes (0..5)');
-    assert.equal(route.connectCalls, 0);
+
+    // A. When SmartX plugin is no_input/not running, Mode 5 auto-wakes OAPGenericMedia (1046)
+    const routeIdle = {
+        ownedId: 0, ownedSource: 0, state: 'idle', busy: false, reusedSource: 0, why: '', connectCalls: [],
+        connect(src) { this.connectCalls.push(src); this.ownedId = 77; this.ownedSource = src; this.state = 'joined'; return Promise.resolve(true); },
+        disconnect() { this.ownedId = 0; this.ownedSource = 0; this.state = 'idle'; return Promise.resolve(true); }
+    };
+    const engIdle = {
+        connected: true, lastError: '', start() {}, close() {}, send() {}
+    };
+    const ctrlIdle = mainMod.createController(
+        { settings: makeSettings(), ui: { image() {} }, signals: {} },
+        { engine: engIdle, route: routeIdle, wifiServer: { listening: false, stop() { return Promise.resolve(); } } }
+    );
+    ctrlIdle.actions.toggleSound();
+    assert.deepEqual(routeIdle.connectCalls, [routeMod.MEDIA_51_SOURCE_ID]);
+
+    // B. When SmartX plugin is ALREADY running on another 48 kHz source, Mode 5 does NOT call connect()
+    const origClient = client.EngineClient;
+    const mainPath = require.resolve(path.join(APP_DIR, 'main.js'));
+    let capturedOnStatus = null;
+    const fakeClient = {
+        connected: true, lastError: '', start() {}, close() {}, send() {}
+    };
+    client.EngineClient = function (opts) {
+        capturedOnStatus = opts && opts.onStatus;
+        return fakeClient;
+    };
+    try {
+        delete require.cache[mainPath];
+        const freshMainMod = require(mainPath);
+        const routeBusy = {
+            ownedId: 0, ownedSource: 0, state: 'idle', busy: false, reusedSource: 0, why: '', connectCalls: [],
+            connect(src) { this.connectCalls.push(src); return Promise.resolve(true); },
+            disconnect() { return Promise.resolve(true); }
+        };
+        const ctrlRun = freshMainMod.createController(
+            { settings: makeSettings(), ui: { image() {} }, signals: {} },
+            { route: routeBusy, wifiServer: { listening: false, stop() { return Promise.resolve(); } } }
+        );
+        assert.ok(typeof capturedOnStatus === 'function');
+        capturedOnStatus({ activeMode: 5, state: 'running', mixedBlocks: 120 });
+        ctrlRun.actions.toggleSound();
+        assert.equal(routeBusy.connectCalls.length, 0, 'must not call route.connect when Mode 5 plugin is already running');
+    } finally {
+        client.EngineClient = origClient;
+        delete require.cache[mainPath];
+    }
+
+    // C. OverlayRoute.inspect() detects preemption and clears refused state once front is free
+    let conns = [
+        { mainConnectionID: 99, sourceID: 1046, sinkID: 1024, connectionState: 'CS_CONNECTED' }
+    ];
+    const mockSignals = {
+        proxy() { return Promise.resolve({}); },
+        call(_p, method) {
+            if (method === 'getListMainSources') {
+                return Promise.resolve([
+                    { sourceID: 1046, name: 'OAPGenericMedia' },
+                    { sourceID: 200, name: 'BluetoothAudio' }
+                ]);
+            }
+            if (method === 'getListMainConnections') return Promise.resolve(conns);
+            return Promise.resolve({});
+        }
+    };
+    const r = new routeMod.OverlayRoute({ signals: mockSignals, log: { info() {}, warn() {} } });
+    r.ownedId = 99;
+    r.ownedSource = 1046;
+    r.state = 'joined';
+
+    // Preempted by BluetoothAudio
+    conns = [{ mainConnectionID: 101, sourceID: 200, sinkID: 1024, connectionState: 'CS_CONNECTED' }];
+    await r.inspect();
+    assert.equal(r.ownedId, 0);
+    assert.equal(r.ownedSource, 0);
+    assert.equal(r.state, 'refused');
+    assert.ok(/yielded to BluetoothAudio/i.test(r.why));
+
+    // BluetoothAudio stops -> front is idle -> refused clears so Mode 5 can re-wake
+    conns = [];
+    await r.inspect();
+    assert.equal(r.state, 'idle');
+    assert.equal(r.why, '');
+
+    // Also clears MediaSink_Front busy once idle
+    r.state = 'refused';
+    r.why = 'MediaSink_Front busy (BluetoothAudio)';
+    await r.inspect();
+    assert.equal(r.state, 'idle');
 });
 
 test('wifi_log.js streams multi-MB /system-binaries.tar.gz and filtered /smartx-plugins.tar.gz with valid USTAR framing and exact SHA-256', async () => {
@@ -1479,7 +1567,7 @@ test('asd20d-smartx-boot.js prepare/confirm, SHM pre-init, isolated plugins dir,
 
         // 1. Happy path prepare()
         const st1 = boot.prepare(makeOpts());
-        assert.equal(st1.version, '0.5.2');
+        assert.equal(st1.version, '0.5.3');
         assert.equal(st1.armed, true);
         assert.equal(st1.reason, 'armed');
         assert.equal(st1.lowlatApplied, true);
@@ -1618,6 +1706,117 @@ test('asd20d-smartx-boot.js prepare/confirm, SHM pre-init, isolated plugins dir,
         assert.equal(boot.setDisabled('user_off', makeOpts()).enabled, false);
     } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
+    }
+});
+
+test('readSmartxShmSnapshot() and main.js merge live 256-byte SHM diagnostics into /smartx-status.json and bundle', async () => {
+    const boot = require(path.join(ROOT, 'native', 'asd20d-engine', 'systemd', 'asd20d-smartx-boot.js'));
+    const mainMod = require(path.join(APP_DIR, 'main.js'));
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'asd20d-shm-snap-'));
+    try {
+        const shmFile = path.join(tmpRoot, 'dev', 'shm', 'asd20d_smartx_shm');
+        const statusFile = path.join(tmpRoot, 'run', 'asd20d-smartx', 'status.json');
+        fs.mkdirSync(path.dirname(shmFile), { recursive: true });
+        fs.mkdirSync(path.dirname(statusFile), { recursive: true });
+
+        const buf = Buffer.alloc(256);
+        buf.writeUInt32LE(0x58534441, 0); // magic
+        buf.writeUInt32LE(1, 4);          // version
+        buf.writeUInt32LE(256, 8);        // struct_size
+        buf.writeUInt32LE(12, 16);        // ask_seq
+        buf.writeUInt32LE(31, 20);        // ask_flags
+        buf.writeUInt32LE(1234, 24);      // ask_mono_ns lo
+        buf.writeUInt32LE(2, 28);         // ask_mono_ns hi
+        buf.writeUInt8(1, 56);            // ask.on
+        buf.writeUInt8(5, 59);            // ask.output_mode
+        buf.writeUInt8(70, 60);           // ask.volume
+        buf.writeUInt8(3, 79);            // ask.ping_ch
+        buf.writeUInt32LE(8, 96);         // stat_seq
+        buf.writeUInt32LE(5678, 104);     // plugin_mono_ns lo
+        buf.writeUInt32LE(3, 108);        // plugin_mono_ns hi
+        buf.writeUInt32LE(2536, 112);     // plugin_pid
+        buf.writeUInt32LE(48000, 116);    // sample_rate
+        buf.writeUInt32LE(256, 120);      // frame_length
+        buf.writeUInt32LE(6, 124);        // channels
+        buf.writeUInt32LE(42, 128);       // mixed_blocks
+        buf.writeUInt32LE(185, 132);      // max_block_us
+        buf.writeUInt32LE(4, 136);        // active_zones
+        buf.writeUInt8(1, 140);           // wrapped_ok
+        buf.writeUInt8(62, 141);          // level_pct
+        buf.writeUInt8(58, 142);          // band1_pct
+        buf.writeUInt8(4, 143);           // band2_pct
+        buf.writeUInt8(11, 144);          // rear_pct
+        buf.writeUInt8(2, 145);           // turbo_pct
+        buf.writeUInt8(0, 146);           // cut_active
+        buf.writeUInt8(2, 147);           // delta_phase
+        buf.writeInt8(-15, 148);          // delta_tq_pct
+        buf.writeUInt8(0xc3, 149);        // diag_flags: PROC_CALLED|ORIG_DISABLED|ASK_ON|MIXED_ANY
+        buf.writeUInt8(2, 150);           // last_orig_rc
+        buf.writeUInt8(1, 151);           // num_streams
+        buf.writeFloatLE(2450.5, 152);    // eff_rpm
+        buf.write('mgu.mixer', 156, 'utf8');
+        buf.write('MGU_GW_1_SINK_CF_48_MULTICHANNEL_mix', 188, 'utf8');
+        fs.writeFileSync(shmFile, buf);
+        fs.writeFileSync(statusFile, JSON.stringify({ version: '0.5.3', armed: true, pluginLoaded: true, confirmed: true }));
+
+        const snap = boot.readSmartxShmSnapshot(shmFile, fs);
+        assert.equal(snap.valid, true);
+        assert.equal(snap.ask.on, 1);
+        assert.equal(snap.ask.outputMode, 5);
+        assert.equal(snap.ask.volume, 70);
+        assert.equal(snap.ask.pingCh, 3);
+        assert.equal(snap.askMonoNs, 1234 + 2 * 4294967296);
+        assert.equal(snap.stat.pluginMonoNs, 5678 + 3 * 4294967296);
+        assert.equal(snap.stat.mixedBlocks, 42);
+        assert.equal(snap.stat.sampleRate, 48000);
+        assert.equal(snap.stat.channels, 6);
+        assert.equal(snap.stat.deltaTqPct, -15);
+        assert.equal(snap.stat.diagFlags, 0xc3);
+        assert.deepEqual(snap.stat.diagNames, ['PROC_CALLED', 'ORIG_DISABLED', 'ASK_ON', 'MIXED_ANY']);
+        assert.equal(snap.stat.lastOrigRc, 2);
+        assert.equal(snap.stat.numStreams, 1);
+        assert.equal(snap.stat.effRpm, 2450.5);
+        assert.equal(snap.stat.wrappedType, 'mgu.mixer');
+        assert.equal(snap.stat.instanceName, 'MGU_GW_1_SINK_CF_48_MULTICHANNEL_mix');
+
+        let capturedGetSmartx = null;
+        const fakeWifi = {
+            listening: false,
+            stop() { return Promise.resolve(); }
+        };
+        const origWifiMod = require(path.join(APP_DIR, 'wifi_log.js'));
+        const origSrv = origWifiMod.WifiLogServer;
+        origWifiMod.WifiLogServer = function (opts) {
+            capturedGetSmartx = opts.getSmartxStatus;
+            return fakeWifi;
+        };
+        const mainPath = require.resolve(path.join(APP_DIR, 'main.js'));
+        try {
+            delete require.cache[mainPath];
+            const freshMain = require(mainPath);
+            const vals = { output_mode: 5 };
+            freshMain.createController(
+                { settings: { get: (k) => vals[k], set: (k, v) => { vals[k] = v; } }, ui: { image() {} }, signals: {} },
+                {
+                    engine: { connected: true, lastError: '', start() {}, close() {}, send() {} },
+                    route: { ownedId: 0, state: 'idle', busy: false, connect() {}, disconnect() {} },
+                    probeOpts: { root: tmpRoot }
+                }
+            );
+            assert.ok(typeof capturedGetSmartx === 'function');
+            const merged = JSON.parse(capturedGetSmartx());
+            assert.equal(merged.version, '0.5.3');
+            assert.equal(merged.shm.valid, true);
+            assert.equal(merged.shm.stat.mixedBlocks, 42);
+            assert.equal(merged.shm.stat.diagFlags, 0xc3);
+            assert.deepEqual(merged.shm.stat.diagNames, ['PROC_CALLED', 'ORIG_DISABLED', 'ASK_ON', 'MIXED_ANY']);
+            assert.equal(merged.shm.ask.outputMode, 5);
+        } finally {
+            origWifiMod.WifiLogServer = origSrv;
+            delete require.cache[mainPath];
+        }
+    } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
 });
 

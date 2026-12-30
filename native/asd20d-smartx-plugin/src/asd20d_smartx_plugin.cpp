@@ -241,6 +241,8 @@ public:
           mPingSubPhase(0.0),
           mPingClockS(0.0),
           mLastPingCh(0),
+          mDiagFlags(0),
+          mLastOrigRc(0),
           mOrigInitialized(false) {
         asd_dsp_init(&mDsp);
         std::memset(mStreams, 0, sizeof(mStreams));
@@ -287,19 +289,33 @@ public:
     }
 
     IasAudio::IasAudioProcessingResult processChild() override {
+        mDiagFlags |= ASD_SHM_DIAG_PROC_CALLED;
+        /* Safety guard: NEVER touch 24 kHz BRZ_1 handsfree/speech/mic zones
+         * and NEVER overwrite 48 kHz SHM stats from a 24 kHz zone. */
         IasAudio::IasAudioProcessingResult rc = IasAudio::eIasAudioProcOK;
         bool origDisabled = false;
         if (mOrigCore) {
             rc = mOrigCore->process();
+            mLastOrigRc = static_cast<uint8_t>(static_cast<int>(rc) & 0xff);
             if (static_cast<int>(rc) == 2) {
                 origDisabled = true;
+                mDiagFlags |= ASD_SHM_DIAG_ORIG_DISABLED;
             } else if (rc != IasAudio::eIasAudioProcOK) {
+                mDiagFlags |= ASD_SHM_DIAG_ORIG_ERR;
+                if (mSampleRate == g_cfg.mixSampleRate) {
+                    publishStat(0, 0);
+                }
                 return rc;
             }
         }
 
-        /* Safety guard: NEVER touch 24 kHz BRZ_1 handsfree/speech/mic zones. */
-        if (mSampleRate != g_cfg.mixSampleRate || mFrameLength == 0 || mNumStreams == 0) {
+        if (mSampleRate != g_cfg.mixSampleRate) {
+            mDiagFlags |= ASD_SHM_DIAG_RATE_MISMATCH;
+            return IasAudio::eIasAudioProcOK;
+        }
+        if (mFrameLength == 0 || mNumStreams == 0) {
+            mDiagFlags |= ASD_SHM_DIAG_NO_STREAMS;
+            publishStat(0, 0);
             return IasAudio::eIasAudioProcOK;
         }
 
@@ -330,6 +346,7 @@ public:
             p.logic7_matrix = (ask.flags2 & ASD_FLAG2_LOGIC7) ? 1u : 0u;
             p.auto_drive_mode = (ask.flags2 & ASD_FLAG2_AUTO_MODE) ? 1u : 0u;
             p.on = (ask.on && ask.output_mode == ASD_OUT_SMARTX_PLUGIN) ? 1u : 0u;
+            if (p.on) mDiagFlags |= ASD_SHM_DIAG_ASK_ON;
             asd_dsp_set_params(&mDsp, &p);
             pingCh = p.on ? ask.ping_ch : 0u;
 
@@ -354,6 +371,7 @@ public:
             }
         } else {
             /* Stale or missing SHM: smoothly fade to silence so OEM audio is unaffected. */
+            mDiagFlags |= ASD_SHM_DIAG_STALE_ASK;
             mDsp.params.on = 0u;
             pingCh = 0u;
         }
@@ -408,6 +426,7 @@ public:
                                            &mPingClockS);
                 if (nCh > mixedCh) mixedCh = nCh;
             }
+            if (mixedCh > 0) mDiagFlags |= ASD_SHM_DIAG_MIXED_ANY;
             mMixedBlocks++;
         }
 
@@ -480,6 +499,9 @@ private:
         float maxTq = mDsp.params.max_torque_nm > 1.0f ? mDsp.params.max_torque_nm : 400.0f;
         float dtqPct = asd_clamp((mDsp.tel.delta_tq_nm / maxTq) * 100.0f, -100.0f, 100.0f);
         st.delta_tq_pct = static_cast<int8_t>(dtqPct);
+        st.diag_flags = mDiagFlags;
+        st.last_orig_rc = mLastOrigRc;
+        st.num_streams = static_cast<uint8_t>(mNumStreams & 0xffu);
         st.eff_rpm = mDsp.smooth_rpm;
         std::snprintf(st.wrapped_type, sizeof(st.wrapped_type), "%s", mWrappedType);
         std::snprintf(st.instance_name, sizeof(st.instance_name), "%s", mInstanceNameBuf);
@@ -497,6 +519,8 @@ private:
     double mPingSubPhase;
     double mPingClockS;
     uint8_t mLastPingCh;
+    uint8_t mDiagFlags;
+    uint8_t mLastOrigRc;
     bool mOrigInitialized;
     char mWrappedType[32];
     char mInstanceNameBuf[64];

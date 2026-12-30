@@ -24,7 +24,7 @@ var childProcess = require('child_process');
 var fs = require('fs');
 var path = require('path');
 
-var VERSION = '0.5.2';
+var VERSION = '0.5.3';
 
 var SHM_SIZE = 256;
 var SHM_MAGIC = 0x58534441; // "ADSX" LE
@@ -296,6 +296,93 @@ function initSmartxShmFile(shmPath, uid, gid, fsMod, chownFn) {
         }
     } catch (e3) {}
     return { initialized: true, recreated: needInit, size: SHM_SIZE };
+}
+
+function readU64LE(buf, off) {
+    return buf.readUInt32LE(off) + buf.readUInt32LE(off + 4) * 4294967296;
+}
+
+function readCStr(buf, off, maxLen) {
+    var end = off;
+    var limit = Math.min(buf.length, off + maxLen);
+    while (end < limit && buf[end] !== 0) end++;
+    if (end <= off) return '';
+    return buf.slice(off, end).toString('utf8');
+}
+
+function decodeDiagFlags(mask) {
+    var m = mask >>> 0;
+    var names = [];
+    if (m & 0x01) names.push('PROC_CALLED');
+    if (m & 0x02) names.push('ORIG_DISABLED');
+    if (m & 0x04) names.push('ORIG_ERR');
+    if (m & 0x08) names.push('STALE_ASK');
+    if (m & 0x10) names.push('NO_STREAMS');
+    if (m & 0x20) names.push('RATE_MISMATCH');
+    if (m & 0x40) names.push('ASK_ON');
+    if (m & 0x80) names.push('MIXED_ANY');
+    return names;
+}
+
+function readSmartxShmSnapshot(shmPath, fsMod) {
+    var f = fsMod || fs;
+    try {
+        if (!f.existsSync(shmPath)) return { exists: false, valid: false };
+        var buf = f.readFileSync(shmPath);
+        if (!buf || buf.length < SHM_SIZE) {
+            return { exists: true, valid: false, size: buf ? buf.length : 0 };
+        }
+        var magic = buf.readUInt32LE(SHM_OFF_MAGIC);
+        var version = buf.readUInt32LE(SHM_OFF_VERSION);
+        var structSize = buf.readUInt32LE(SHM_OFF_STRUCT_SIZE);
+        var valid = (magic === SHM_MAGIC && version === SHM_VERSION && structSize === SHM_SIZE);
+        var diagFlags = buf.readUInt8(149);
+        return {
+            exists: true,
+            valid: valid,
+            magic: '0x' + magic.toString(16),
+            version: version,
+            structSize: structSize,
+            askSeq: buf.readUInt32LE(16),
+            askFlags: buf.readUInt32LE(20),
+            askMonoNs: readU64LE(buf, 24),
+            ask: {
+                on: buf.readUInt8(56),
+                outputMode: buf.readUInt8(59),
+                volume: buf.readUInt8(60),
+                pingCh: buf.readUInt8(79)
+            },
+            statSeq: buf.readUInt32LE(96),
+            stat: {
+                pluginMonoNs: readU64LE(buf, 104),
+                pluginPid: buf.readUInt32LE(112),
+                sampleRate: buf.readUInt32LE(116),
+                frameLength: buf.readUInt32LE(120),
+                channels: buf.readUInt32LE(124),
+                mixedBlocks: buf.readUInt32LE(128),
+                maxBlockUs: buf.readUInt32LE(132),
+                activeZones: buf.readUInt32LE(136),
+                wrappedOk: buf.readUInt8(140),
+                levelPct: buf.readUInt8(141),
+                band1Pct: buf.readUInt8(142),
+                band2Pct: buf.readUInt8(143),
+                rearPct: buf.readUInt8(144),
+                turboPct: buf.readUInt8(145),
+                cutActive: buf.readUInt8(146),
+                deltaPhase: buf.readUInt8(147),
+                deltaTqPct: buf.readInt8(148),
+                diagFlags: diagFlags,
+                diagNames: decodeDiagFlags(diagFlags),
+                lastOrigRc: buf.readUInt8(150),
+                numStreams: buf.readUInt8(151),
+                effRpm: Math.round(buf.readFloatLE(152) * 10) / 10,
+                wrappedType: readCStr(buf, 156, 32),
+                instanceName: readCStr(buf, 188, 64)
+            }
+        };
+    } catch (e) {
+        return { exists: false, valid: false, error: String(e && e.message ? e.message : e) };
+    }
 }
 
 function setupIsolatedPluginDir(runDir, pluginSrc, fsMod) {
@@ -660,6 +747,7 @@ function confirm(opts) {
     status.avbssCmdline = readProcCmdline(avbssState.MainPID, cfg.procDir, f);
     status.alsaEnv = readProcSmartxEnv(alsaState.MainPID, cfg.procDir, f);
     status.loadedPlugins = readProcLoadedPlugins(alsaState.MainPID, cfg.procDir, f);
+    status.shm = readSmartxShmSnapshot(cfg.shmPath, f);
 
     if (!wasArmed) {
         status.confirmed = false;
@@ -808,6 +896,8 @@ module.exports = {
     isValidX64Elf: isValidX64Elf,
     lookupUidGid: lookupUidGid,
     initSmartxShmFile: initSmartxShmFile,
+    decodeDiagFlags: decodeDiagFlags,
+    readSmartxShmSnapshot: readSmartxShmSnapshot,
     disarmRuntime: disarmRuntime,
     parseSystemctlShow: parseSystemctlShow,
     prepare: prepare,

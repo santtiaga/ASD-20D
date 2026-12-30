@@ -154,12 +154,16 @@ OverlayRoute.prototype.inspect = function () {
         var frontBusy = [];
         var frontActive = [];
         var promptName = '';
+        var ownedStillPresent = false;
         for (var j = 0; j < conns.length; j++) {
             var c = conns[j];
             if (!c || !isConnectedState(c.connectionState)) continue;
             var nm = srcName[c.sourceID] || String(c.sourceID);
             active.push(nm);
             var cid = connIdOf(c);
+            if (self.ownedId > 0 && cid === self.ownedId) {
+                ownedStillPresent = true;
+            }
             var isFront = (c.sinkID === FRONT_SINK_ID || c.sinkID === undefined);
             if (isFront) {
                 frontActive.push({ sourceID: Number(c.sourceID), cid: cid, name: nm });
@@ -175,6 +179,22 @@ OverlayRoute.prototype.inspect = function () {
                     promptName = nm;
                 }
             }
+        }
+        if (self.ownedId > 0 && !ownedStillPresent) {
+            self.ownedId = 0;
+            self.ownedSource = 0;
+            self._saveNote(0);
+            if (frontBusy.length > 0) {
+                self.state = 'refused';
+                self.why = 'yielded to ' + frontBusy.join(', ');
+            } else {
+                self.state = 'idle';
+                self.why = '';
+            }
+        } else if (self.state === 'refused' && frontBusy.length === 0 &&
+                   /^(MediaSink_Front busy|yielded to )/i.test(self.why || '')) {
+            self.state = 'idle';
+            self.why = '';
         }
         self.lastActiveOther = active.join(', ');
         self.activePrompt = promptName;

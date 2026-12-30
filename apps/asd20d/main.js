@@ -1,6 +1,6 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// ASD 20d v0.5.2 — iDrive 7 OAP app with MGU22 (ID8) 60 fps UI for BMW
+// ASD 20d v0.5.3 — iDrive 7 OAP app with MGU22 (ID8) 60 fps UI for BMW
 // G31/G30 LCI 520d (B47D20 MHEV + ZF 8HP + SA688 Harman Kardon).
 // Strict Node 8 / ES2017 compatible.
 var clientMod = require('./client');
@@ -191,13 +191,108 @@ function createController(ctx, deps) {
         catch (e) { return '{}'; }
     }
 
+    function readLiveShmSnapshot() {
+        var shmSize = 256;
+        try {
+            var fsMod = require('fs');
+            var p = probePathHelper('/dev/shm/asd20d_smartx_shm');
+            if (!fsMod.existsSync(p)) return { exists: false, valid: false };
+            var buf = fsMod.readFileSync(p);
+            if (!buf || buf.length < shmSize) {
+                return { exists: true, valid: false, size: buf ? buf.length : 0 };
+            }
+            var readU64 = function (off) {
+                return buf.readUInt32LE(off) + buf.readUInt32LE(off + 4) * 4294967296;
+            };
+            var readStr = function (off, maxLen) {
+                var end = off;
+                var limit = Math.min(buf.length, off + maxLen);
+                while (end < limit && buf[end] !== 0) end++;
+                if (end <= off) return '';
+                return buf.slice(off, end).toString('utf8');
+            };
+            var magic = buf.readUInt32LE(0);
+            var version = buf.readUInt32LE(4);
+            var structSize = buf.readUInt32LE(8);
+            var valid = (magic === 0x58534441 && version === 1 && structSize === shmSize);
+            var diagFlags = buf.readUInt8(149);
+            var diagNames = [];
+            if (diagFlags & 0x01) diagNames.push('PROC_CALLED');
+            if (diagFlags & 0x02) diagNames.push('ORIG_DISABLED');
+            if (diagFlags & 0x04) diagNames.push('ORIG_ERR');
+            if (diagFlags & 0x08) diagNames.push('STALE_ASK');
+            if (diagFlags & 0x10) diagNames.push('NO_STREAMS');
+            if (diagFlags & 0x20) diagNames.push('RATE_MISMATCH');
+            if (diagFlags & 0x40) diagNames.push('ASK_ON');
+            if (diagFlags & 0x80) diagNames.push('MIXED_ANY');
+            return {
+                exists: true,
+                valid: valid,
+                magic: '0x' + magic.toString(16),
+                version: version,
+                structSize: structSize,
+                askSeq: buf.readUInt32LE(16),
+                askFlags: buf.readUInt32LE(20),
+                askMonoNs: readU64(24),
+                ask: {
+                    on: buf.readUInt8(56),
+                    outputMode: buf.readUInt8(59),
+                    volume: buf.readUInt8(60),
+                    pingCh: buf.readUInt8(79)
+                },
+                statSeq: buf.readUInt32LE(96),
+                stat: {
+                    pluginMonoNs: readU64(104),
+                    pluginPid: buf.readUInt32LE(112),
+                    sampleRate: buf.readUInt32LE(116),
+                    frameLength: buf.readUInt32LE(120),
+                    channels: buf.readUInt32LE(124),
+                    mixedBlocks: buf.readUInt32LE(128),
+                    maxBlockUs: buf.readUInt32LE(132),
+                    activeZones: buf.readUInt32LE(136),
+                    wrappedOk: buf.readUInt8(140),
+                    levelPct: buf.readUInt8(141),
+                    band1Pct: buf.readUInt8(142),
+                    band2Pct: buf.readUInt8(143),
+                    rearPct: buf.readUInt8(144),
+                    turboPct: buf.readUInt8(145),
+                    cutActive: buf.readUInt8(146),
+                    deltaPhase: buf.readUInt8(147),
+                    deltaTqPct: buf.readInt8(148),
+                    diagFlags: diagFlags,
+                    diagNames: diagNames,
+                    lastOrigRc: buf.readUInt8(150),
+                    numStreams: buf.readUInt8(151),
+                    effRpm: Math.round(buf.readFloatLE(152) * 10) / 10,
+                    wrappedType: readStr(156, 32),
+                    instanceName: readStr(188, 64)
+                }
+            };
+        } catch (e) {
+            return { exists: false, valid: false, error: String(e && e.message ? e.message : e) };
+        }
+    }
+
     function getSmartxStatusJson() {
+        var raw = '';
         try {
             var fsMod = require('fs');
             var p = probePathHelper('/run/asd20d-smartx/status.json');
-            if (fsMod.existsSync(p)) return String(fsMod.readFileSync(p, 'utf8') || '').trim();
+            if (fsMod.existsSync(p)) raw = String(fsMod.readFileSync(p, 'utf8') || '').trim();
         } catch (e) {}
-        return '';
+        var shm = readLiveShmSnapshot();
+        if (!raw) {
+            if (!shm || !shm.exists) return '';
+            return JSON.stringify({ armed: false, reason: 'not_initialized', shm: shm }, null, 2);
+        }
+        try {
+            var obj = JSON.parse(raw);
+            if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+                obj.shm = shm;
+                return JSON.stringify(obj, null, 2);
+            }
+        } catch (e2) {}
+        return raw;
     }
 
     function buildBundleText(fresh) {
@@ -225,7 +320,7 @@ function createController(ctx, deps) {
             try { xmlLines = audioProbeMod.readMediaConfigSnippets(null, probePathHelper); } catch (e) {}
             var sxStatus = getSmartxStatusJson();
             var parts = [];
-            parts.push('=== ASD-20D v0.5.2 DIAGNOSTIC BUNDLE ===');
+            parts.push('=== ASD-20D v0.5.3 DIAGNOSTIC BUNDLE ===');
             parts.push('at: ' + new Date().toISOString());
             parts.push('outputMode: ' + activeOutputMode() + ' (' + (uiMgu22.OUTPUT_SHORT[activeOutputMode()] || '?') + ')');
             parts.push('engineConnected: ' + engine.connected + ' err=' + (engine.lastError || ''));
@@ -342,13 +437,38 @@ function createController(ctx, deps) {
 
     function syncRoute(wantOn) {
         var mode = activeOutputMode();
-        if (mode === 1 || mode === 3 || mode === 5) {
+        if (mode === 1 || mode === 3) {
             if (route.ownedId) {
                 route.disconnect();
             } else if (route.state === 'reused') {
                 route.state = 'idle';
                 route.reusedSource = 0;
                 route.why = '';
+            }
+            return;
+        }
+        if (mode === 5) {
+            if (!wantOn) {
+                if (route.ownedId) {
+                    route.disconnect();
+                } else if (route.state === 'reused') {
+                    route.state = 'idle';
+                    route.reusedSource = 0;
+                    route.why = '';
+                }
+                return;
+            }
+            var pluginRunning = !!(lastEngine && lastEngine.activeMode === 5 && lastEngine.state === 'running');
+            if (pluginRunning && !route.ownedId) {
+                return;
+            }
+            if (!route.busy && route.state !== 'refused' && route.state !== 'unavailable') {
+                var wakeSrc = routeMod.MEDIA_51_SOURCE_ID;
+                var wakeOwned = route.ownedId && route.ownedSource === wakeSrc;
+                var wakeReused = route.state === 'reused' && route.reusedSource === wakeSrc;
+                if (!wakeOwned && !wakeReused) {
+                    route.connect(wakeSrc);
+                }
             }
             return;
         }
@@ -849,7 +969,7 @@ function createController(ctx, deps) {
         tickTimer = setInterval(function () {
             var t = nowMs();
             refreshEngineLog(t);
-            if ((soundOn || t < demoUntil) && t - lastPromptCheckAt >= 1200) {
+            if ((soundOn || t < demoUntil || pingCh > 0) && t - lastPromptCheckAt >= 1200) {
                 lastPromptCheckAt = t;
                 route.inspect().catch(function () {});
             }

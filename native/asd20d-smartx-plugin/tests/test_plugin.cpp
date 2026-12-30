@@ -219,6 +219,7 @@ int main(int argc, char** argv) {
                 dLfe, dFr, dRl, dRr, rIn);
 
     /* Check SHM stat readback */
+    static_assert(sizeof(AsdSmartxShm) == 256, "AsdSmartxShm must remain 256 bytes");
     AsdSmartxStat st;
     assert(asd_shm_read_stat(shm, &st));
     assert(st.wrapped_ok == 1u);
@@ -226,9 +227,14 @@ int main(int argc, char** argv) {
     assert(st.sample_rate == 48000u);
     assert(st.mixed_blocks == 50u);
     assert(st.level_pct > 0u);
+    assert((st.diag_flags & (ASD_SHM_DIAG_PROC_CALLED | ASD_SHM_DIAG_ASK_ON | ASD_SHM_DIAG_MIXED_ANY)) ==
+           (ASD_SHM_DIAG_PROC_CALLED | ASD_SHM_DIAG_ASK_ON | ASD_SHM_DIAG_MIXED_ANY));
+    assert(st.num_streams >= 1u);
+    assert(st.last_orig_rc == 0u || st.last_orig_rc == 2u);
     assert(std::strcmp(st.wrapped_type, "mgu.mixer") == 0);
-    std::printf("PASS: SHM stat readback (blocks=%u level=%u%% max_us=%u wrapped=%s)\n",
-                st.mixed_blocks, st.level_pct, st.max_block_us, st.wrapped_type);
+    std::printf("PASS: SHM stat readback (blocks=%u level=%u%% max_us=%u wrapped=%s diag=0x%02x rc=%u streams=%u)\n",
+                st.mixed_blocks, st.level_pct, st.max_block_us, st.wrapped_type,
+                st.diag_flags, st.last_orig_rc, st.num_streams);
 
     /* 6. Test stale SHM fade-to-silence (OEM passthrough preserved at 0.05f) */
     asd_shm_write_ask(shm, &ask, 0u, nowNs() - 2000000000ull);

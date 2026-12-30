@@ -23,6 +23,15 @@
 extern "C" {
 #endif
 
+#define ASD_SHM_DIAG_PROC_CALLED    0x01u
+#define ASD_SHM_DIAG_ORIG_DISABLED  0x02u
+#define ASD_SHM_DIAG_ORIG_ERR       0x04u
+#define ASD_SHM_DIAG_STALE_ASK      0x08u
+#define ASD_SHM_DIAG_NO_STREAMS     0x10u
+#define ASD_SHM_DIAG_RATE_MISMATCH  0x20u
+#define ASD_SHM_DIAG_ASK_ON         0x40u
+#define ASD_SHM_DIAG_MIXED_ANY      0x80u
+
 typedef struct AsdSmartxStat {
     uint64_t plugin_mono_ns;
     uint32_t plugin_pid;
@@ -41,7 +50,9 @@ typedef struct AsdSmartxStat {
     uint8_t  cut_active;
     uint8_t  delta_phase;
     int8_t   delta_tq_pct;
-    uint8_t  pad0[3];
+    uint8_t  diag_flags;   /* ASD_SHM_DIAG_* bitmask */
+    uint8_t  last_orig_rc; /* last return code from mOrigCore->process() (0=OK, 2=disabled, ...) */
+    uint8_t  num_streams;  /* cached output stream count from init() */
     float    eff_rpm;
     char     wrapped_type[32];
     char     instance_name[64];

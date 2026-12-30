@@ -123,8 +123,8 @@ static void test_harmonics_b57_deep(void) {
 
     CHECK(m15 > 0.05 && m30 > 0.05 && m10 > 0.02,
           "Band 1 orders active (1.0x=%.3f, 1.5x=%.3f, 3.0x=%.3f)", m10, m15, m30);
-    CHECK(m45 > 0.01 && m60 > 0.01,
-          "Band 2 orders active (4.5x=%.3f, 6.0x=%.3f)", m45, m60);
+    CHECK(m45 > 0.01 && m60 > 0.004 && m60 < m45,
+          "Band 2 dark orders active (4.5x=%.3f, 6.0x=%.3f < 4.5x)", m45, m60);
     CHECK(m20 < m15 * 0.15,
           "2.0x B47-clashing order suppressed (2.0x/1.5x=%.3f < 0.15)", m20 / (m15 + 1e-9));
     CHECK(m_above < m30 * 0.25,
@@ -275,21 +275,22 @@ static void test_spatial_stems_and_51(void) {
     measure_stem_lr(1, &l, &r, &m, &s);
     CHECK(m > 0.05 && s < m * 0.01, "Stem 1 body strictly in-phase (Mid=%.4f Side=%.6f)", m, s);
 
-    /* Stem 2: rear doors quieter than roof exhaust highs */
+    /* Stem 2: warm baritone rear doors active and rear-steered */
     double rd_l, rd_r, rd_m, rd_s;
     measure_stem_lr(2, &rd_l, &rd_r, &rd_m, &rd_s);
     double rf_l, rf_r, rf_m, rf_s;
     measure_stem_lr(3, &rf_l, &rf_r, &rf_m, &rf_s);
-    CHECK(rd_l < rf_l && rd_s > 0.005, "Stem 2 rear doors quieter than roof (rd_L=%.4f < rf_L=%.4f)", rd_l, rf_l);
+    CHECK(rd_l > 0.01 && rd_s > 0.005, "Stem 2 warm rear doors active & steered (rd_L=%.4f rd_S=%.4f)", rd_l, rd_s);
 
     /* Stem 3: Logic 7 rear roof exhaust steering (Side > Mid!) */
     CHECK(rf_s > rf_m * 1.5, "Stem 3 Logic 7 rear steering (Side=%.4f > 1.5 * Mid=%.4f)", rf_s, rf_m);
 
-    /* Stem 4: Right-tweeter turbo/intake (R / L > 3.0) */
+    /* Stem 4: Quiet right-tweeter turbo/intake (R / L > 3.0 and much quieter than body) */
     double tb_l, tb_r, tb_m, tb_s;
     measure_stem_lr(4, &tb_l, &tb_r, &tb_m, &tb_s);
-    CHECK(tb_r > 0.01 && (tb_r / (tb_l + 1e-9)) > 3.0,
-          "Stem 4 right-tweeter turbo bias (R/L=%.2f > 3.0, R=%.4f L=%.4f)", tb_r / (tb_l + 1e-9), tb_r, tb_l);
+    CHECK(tb_r > 0.001 && tb_r < m * 0.25 && (tb_r / (tb_l + 1e-9)) > 3.0,
+          "Stem 4 quiet right-tweeter turbo (R/L=%.2f > 3.0, R=%.4f < 0.25*body=%.4f, L=%.4f)",
+          tb_r / (tb_l + 1e-9), tb_r, m * 0.25, tb_l);
 
     /* Mono safety: 24 kHz mono render stays loud under WOT (no anti-phase cancellation) */
     AsdDsp dsp;
@@ -330,24 +331,35 @@ static void test_spatial_stems_and_51(void) {
     CHECK(fr2 > fl2 * 10.0 && fr2 > fc2 * 4.0,
           "5.1 turbo routed to FR (FR=%.4f > FL=%.4f, FC=%.4f)", sqrt(fr2 / ASD20D_BLOCK_48K), sqrt(fl2 / ASD20D_BLOCK_48K), sqrt(fc2 / ASD20D_BLOCK_48K));
 
-    /* Check LFE and RL/RR on full 4-stem mix */
+    /* Check full 4-stem 5.1 low-heavy balance (LFE > FL/FR > FC, RL/RR active) */
     asd_dsp_init(&dsp);
-    p.hump_gain = 1.0f; p.high_gain = 1.0f; p.rear_door_gain = 0.6f; p.turbo_right_gain = 0.85f;
+    p.hump_gain = 1.10f; p.high_gain = 0.85f; p.rear_door_gain = 0.75f; p.turbo_right_gain = 0.35f;
     asd_dsp_set_params(&dsp, &p);
     for (int i = 0; i < 180; ++i) {
         asd_dsp_feed(&dsp, 3300.0f, 390.0f, 95.0f, 0.00533f);
         asd_dsp_render_48k_51_s16(&dsp, s51, ASD20D_BLOCK_48K);
     }
+    fl2 = 0.0; fr2 = 0.0; fc2 = 0.0;
     double lfe2 = 0.0, rl2 = 0.0, rr2 = 0.0;
     for (uint32_t i = 0; i < ASD20D_BLOCK_48K; ++i) {
+        double fl = s51[i * 6 + 0] / 32768.0;
+        double fr = s51[i * 6 + 1] / 32768.0;
+        double fc = s51[i * 6 + 2] / 32768.0;
         double lfe = s51[i * 6 + 3] / 32768.0;
         double rl = s51[i * 6 + 4] / 32768.0;
         double rr = s51[i * 6 + 5] / 32768.0;
+        fl2 += fl * fl; fr2 += fr * fr; fc2 += fc * fc;
         lfe2 += lfe * lfe; rl2 += rl * rl; rr2 += rr * rr;
     }
-    CHECK(lfe2 > 0.005 && rl2 > 0.0005 && rr2 > 0.0005,
-          "5.1 LFE/RL/RR active (LFE=%.3f RL=%.3f RR=%.3f)",
-          sqrt(lfe2 / ASD20D_BLOCK_48K), sqrt(rl2 / ASD20D_BLOCK_48K), sqrt(rr2 / ASD20D_BLOCK_48K));
+    double r_fl = sqrt(fl2 / ASD20D_BLOCK_48K);
+    double r_fr = sqrt(fr2 / ASD20D_BLOCK_48K);
+    double r_fc = sqrt(fc2 / ASD20D_BLOCK_48K);
+    double r_lfe = sqrt(lfe2 / ASD20D_BLOCK_48K);
+    double r_rl = sqrt(rl2 / ASD20D_BLOCK_48K);
+    double r_rr = sqrt(rr2 / ASD20D_BLOCK_48K);
+    CHECK(r_lfe > r_fl && r_lfe > r_fr && r_fl > r_fc && r_fr > r_fc && r_rl > 0.02 && r_rr > 0.02,
+          "5.1 low-heavy balance (LFE=%.4f > FL=%.4f/FR=%.4f > FC=%.4f, RL=%.4f RR=%.4f)",
+          r_lfe, r_fl, r_fr, r_fc, r_rl, r_rr);
 }
 
 static void test_mhev_stale_limiter_fuzz(void) {

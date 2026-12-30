@@ -882,18 +882,18 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     }
 });
 
-test('mgu-repo.json v0.5.1 schema: 1 integrity, app v0.5.1, engine v0.5.1, on-car oap-sdk build, and renderd tools', () => {
+test('mgu-repo.json v0.5.2 schema: 1 integrity, app v0.5.2, engine v0.5.2, on-car oap-sdk build, and renderd tools', () => {
     const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
     const appJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
     assert.equal(repo.schema, 1);
-    assert.equal(appJson.version, '0.5.1');
-    assert.equal(appJson.requires['asd20d-engine'], '0.5.1');
+    assert.equal(appJson.version, '0.5.2');
+    assert.equal(appJson.requires['asd20d-engine'], '0.5.2');
     const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
     const appComp = repo.components.find((c) => c.id === 'asd20d');
     assert.ok(engineComp && appComp);
-    assert.equal(engineComp.version, '0.5.1');
+    assert.equal(engineComp.version, '0.5.2');
     assert.equal(appComp.requires['mgu-deploy'], '0.6.1');
-    assert.equal(appComp.requires['asd20d-engine'], '0.5.1');
+    assert.equal(appComp.requires['asd20d-engine'], '0.5.2');
     assert.equal(appComp.requires['idrive7-renderd'], '2.1.19');
     assert.equal(appComp.requires['mgu-inputgate'], '1.1.0');
     assert.equal(appComp.build.python, 'kit/tools/build.py');
@@ -904,7 +904,7 @@ test('mgu-repo.json v0.5.1 schema: 1 integrity, app v0.5.1, engine v0.5.1, on-ca
     assert.ok(fs.existsSync(path.join(ROOT, 'kit', 'renderd', 'prebuilt', 'mgu-renderd')));
 });
 
-test('asd20d-engine v0.5.1 systemd units, drop-ins, component.json, postInstall, fw helper, and ELF ABI compatibility for MGU', () => {
+test('asd20d-engine v0.5.2 systemd units, drop-ins, component.json, postInstall, fw helper, and ELF ABI compatibility for MGU', () => {
     const { execFileSync } = require('child_process');
     const prebuiltDir = path.join(ROOT, 'native', 'asd20d-engine', 'prebuilt');
     const svc = fs.readFileSync(path.join(prebuiltDir, 'asd20d-engine.service'), 'utf8');
@@ -924,7 +924,7 @@ test('asd20d-engine v0.5.1 systemd units, drop-ins, component.json, postInstall,
     assert.ok(bootSvc.includes('ExecStart=-/usr/bin/node /var/opt/asd20d-engine/current/asd20d-smartx-boot.js prepare'));
 
     const comp = JSON.parse(fs.readFileSync(path.join(prebuiltDir, 'component.json'), 'utf8'));
-    assert.equal(comp.version, '0.5.1');
+    assert.equal(comp.version, '0.5.2');
     assert.notEqual(comp.keepRunning, true, 'component.json must not set keepRunning: true');
     assert.ok(Array.isArray(comp.postInstall) && comp.postInstall.includes('asd20d-engine-postinstall.sh'));
     for (const reqFile of ['asd20d-engine', 'libasd20d_smartx_plugin.so', 'asd20d-smartx-boot.js', 'mgu-lowlat-patch.js', 'asd20d-fw.sh']) {
@@ -1479,7 +1479,7 @@ test('asd20d-smartx-boot.js prepare/confirm, SHM pre-init, isolated plugins dir,
 
         // 1. Happy path prepare()
         const st1 = boot.prepare(makeOpts());
-        assert.equal(st1.version, '0.5.1');
+        assert.equal(st1.version, '0.5.2');
         assert.equal(st1.armed, true);
         assert.equal(st1.reason, 'armed');
         assert.equal(st1.lowlatApplied, true);

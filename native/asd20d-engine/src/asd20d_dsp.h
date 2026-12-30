@@ -3,12 +3,12 @@
  *
  * Pure-C 4-stem spatial Active Sound synthesizer for BMW G31/G30 LCI 520d
  * (B47D20 MHEV + ZF 8HP + SA688 Harman Kardon):
- *   - Stem 1 (body, 45-220 Hz): underseat subs, in-phase I6 body (2.0x suppressed)
- *   - Stem 2 (rear_door, 140-420 Hz): quieter rear-door mid-lows (5 ms Haas delay)
- *   - Stem 3 (roof_exhaust, 350-2200 Hz): rear roof/D-pillar exhaust highs via Logic 7
- *     difference steering (8 ms Haas delay, slow bloom, sharp torque/pedal/shift cut)
- *   - Stem 4 (turbo_intake, 900-6000 Hz): right tweeter + quieter center VTG turbo
- *     whistle, intake rush, tip-in burst, and lift-off decompression flutter
+ *   - Stem 1 (body, 34-205 Hz): underseat subs + front low-end foundation (2.0x suppressed)
+ *   - Stem 2 (rear_door, 105-330 Hz): warm baritone rear-door low-mids (5 ms Haas delay)
+ *   - Stem 3 (roof_exhaust, 185-1050 Hz): dark, smooth rear-roof exhaust growl via Logic 7
+ *     difference steering (8 ms Haas delay, rolled off above ~950-1050 Hz to avoid B47 clatter)
+ *   - Stem 4 (turbo_intake, 1100-3600 Hz): quiet, subtle passenger-side VTG turbo
+ *     whistle, intake rush, tip-in burst, and soft lift-off decompression flutter
  *
  * Zero libm dependency, zero heap allocation, real-time safe.
  */

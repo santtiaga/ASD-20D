@@ -38,59 +38,59 @@ static const float kDecimTaps[ASD_DECIM_TAPS] = {
 
 /* Presets: Band 1 avoids heavy 2.0x to prevent beating with real B47 4-cyl firing. */
 static const AsdPresetSpec kPresets[ASD_PRESET_COUNT] = {
-    /* 0: B57_DEEP — G31 540d-inspired warm I6 diesel body + restrained upper bloom */
+    /* 0: B57_DEEP — G31 540d-inspired deep warm I6 diesel body + dark smooth growl */
     {
         "B57_DEEP",
         /* b1: 0.5x  1.0x  1.5x  2.0x  2.5x  3.0x  4.5x  6.0x */
-        { 0.04f, 0.42f, 0.72f, 0.04f, 0.00f, 0.48f, 0.08f, 0.00f },
+        { 0.12f, 0.54f, 0.84f, 0.03f, 0.00f, 0.50f, 0.05f, 0.00f },
         /* b2: 0.5x  1.0x  1.5x  2.0x  2.5x  3.0x  4.5x  6.0x */
-        { 0.00f, 0.00f, 0.08f, 0.00f, 0.00f, 0.48f, 0.36f, 0.24f },
-        165.0f, 225.0f,
-        240.0f, 980.0f, 1280.0f,
+        { 0.00f, 0.00f, 0.16f, 0.00f, 0.00f, 0.54f, 0.28f, 0.14f },
+        145.0f, 205.0f,
+        195.0f, 640.0f, 840.0f,
         0.38f, 1650.0f,
-        1.45f, 0.22f, 560.0f, 1.3f,
-        0.85f, 0.56f, 0.72f,
+        1.15f, 0.12f, 380.0f, 1.15f,
+        0.96f, 0.44f, 0.74f,
         0.140f, 0.210f, 0.300f, 0.050f,
-        0.24f, 1750.0f, 4400.0f
+        0.10f, 1450.0f, 3100.0f
     },
-    /* 1: B57_SPORT — M550d/M340d punchy I6 diesel with stronger mid-high bloom */
+    /* 1: B57_SPORT — M550d/M340d punchy I6 diesel with restrained low-mid bloom */
     {
         "B57_SPORT",
-        { 0.05f, 0.40f, 0.70f, 0.05f, 0.00f, 0.56f, 0.14f, 0.00f },
-        { 0.00f, 0.00f, 0.10f, 0.00f, 0.00f, 0.52f, 0.44f, 0.32f },
-        180.0f, 240.0f,
-        260.0f, 1180.0f, 1450.0f,
+        { 0.10f, 0.50f, 0.80f, 0.04f, 0.00f, 0.56f, 0.08f, 0.00f },
+        { 0.00f, 0.00f, 0.18f, 0.00f, 0.00f, 0.56f, 0.34f, 0.18f },
+        155.0f, 215.0f,
+        210.0f, 760.0f, 960.0f,
         0.32f, 1500.0f,
-        1.85f, 0.30f, 680.0f, 1.2f,
-        0.88f, 0.68f, 0.74f,
+        1.40f, 0.16f, 440.0f, 1.10f,
+        0.98f, 0.54f, 0.76f,
         0.125f, 0.195f, 0.270f, 0.045f,
-        0.32f, 1950.0f, 5200.0f
+        0.14f, 1550.0f, 3500.0f
     },
-    /* 2: B58_SILK — smoother gasoline inline-6 character (slightly lifted 4.5x/6.0x) */
+    /* 2: B58_SILK — smoother gasoline inline-6 character without shrill highs */
     {
         "B58_SILK",
-        { 0.02f, 0.34f, 0.68f, 0.03f, 0.00f, 0.58f, 0.20f, 0.05f },
-        { 0.00f, 0.00f, 0.06f, 0.00f, 0.00f, 0.46f, 0.52f, 0.40f },
-        175.0f, 235.0f,
-        260.0f, 1250.0f, 1480.0f,
+        { 0.08f, 0.44f, 0.78f, 0.02f, 0.00f, 0.58f, 0.12f, 0.02f },
+        { 0.00f, 0.00f, 0.14f, 0.00f, 0.00f, 0.52f, 0.38f, 0.22f },
+        155.0f, 215.0f,
+        210.0f, 820.0f, 1020.0f,
         0.35f, 1750.0f,
-        1.65f, 0.26f, 760.0f, 1.4f,
-        0.78f, 0.64f, 0.72f,
+        1.25f, 0.14f, 480.0f, 1.20f,
+        0.90f, 0.50f, 0.74f,
         0.135f, 0.200f, 0.310f, 0.050f,
-        0.26f, 2050.0f, 5400.0f
+        0.11f, 1600.0f, 3600.0f
     },
-    /* 3: V8_LOW — deep rumble using 1.0x/1.5x/2.5x/3.0x (still keeping 2.0x restrained) */
+    /* 3: V8_LOW — deep rumble using 0.5x/1.0x/1.5x/2.5x/3.0x (very subtle turbo) */
     {
         "V8_LOW",
-        { 0.16f, 0.56f, 0.38f, 0.06f, 0.28f, 0.34f, 0.08f, 0.00f },
-        { 0.00f, 0.00f, 0.08f, 0.00f, 0.34f, 0.44f, 0.28f, 0.22f },
-        155.0f, 215.0f,
-        230.0f, 920.0f, 1220.0f,
+        { 0.24f, 0.66f, 0.44f, 0.04f, 0.32f, 0.36f, 0.04f, 0.00f },
+        { 0.00f, 0.00f, 0.16f, 0.00f, 0.34f, 0.48f, 0.22f, 0.12f },
+        135.0f, 195.0f,
+        185.0f, 580.0f, 780.0f,
         0.34f, 1450.0f,
-        1.95f, 0.28f, 490.0f, 1.1f,
-        0.92f, 0.54f, 0.70f,
+        1.45f, 0.14f, 350.0f, 1.05f,
+        1.02f, 0.42f, 0.72f,
         0.150f, 0.220f, 0.290f, 0.052f,
-        0.20f, 1650.0f, 4000.0f
+        0.08f, 1350.0f, 2800.0f
     }
 };
 
@@ -259,11 +259,11 @@ void asd_dsp_init(AsdDsp *st) {
     memset(st, 0, sizeof(*st));
     st->params.preset = ASD_PRESET_B57_DEEP;
     st->params.volume = 0.55f;
-    st->params.hump_gain = 1.0f;
-    st->params.high_gain = 1.0f;
+    st->params.hump_gain = 1.10f;
+    st->params.high_gain = 0.85f;
     st->params.spatial_rear_gain = 1.0f;
-    st->params.rear_door_gain = 0.60f;
-    st->params.turbo_right_gain = 0.85f;
+    st->params.rear_door_gain = 0.75f;
+    st->params.turbo_right_gain = 0.35f;
     st->params.high_attack_s = kPresets[0].b2_attack_s;
     st->params.high_release_s = kPresets[0].b2_release_s;
     st->params.max_torque_nm = 400.0f;
@@ -287,24 +287,24 @@ void asd_dsp_init(AsdDsp *st) {
     st->b2_lpf_fc = sp->b2_lpf_idle_hz;
     st->turbo_hz = sp->turbo_base_hz;
 
-    /* Stem 1: Underseat subs body */
-    bq_hpf(&st->b1_hpf, 38.0f, 0.7071f);
+    /* Stem 1: Underseat subs + front low-end foundation (34-205 Hz) */
+    bq_hpf(&st->b1_hpf, 34.0f, 0.7071f);
     bq_lpf(&st->b1_lpf1, st->b1_lpf_fc, 0.5412f);
     bq_lpf(&st->b1_lpf2, st->b1_lpf_fc, 1.3065f);
 
-    /* Stem 2: Rear-door mid-lows (140-420 Hz) */
-    bq_hpf(&st->rd_hpf, 140.0f, 0.7071f);
-    bq_lpf(&st->rd_lpf, 420.0f, 0.7071f);
+    /* Stem 2: Warm baritone rear-door low-mids (105-330 Hz) */
+    bq_hpf(&st->rd_hpf, 105.0f, 0.7071f);
+    bq_lpf(&st->rd_lpf, 330.0f, 0.7071f);
 
-    /* Stem 3: Rear roof/D-pillar exhaust highs */
-    bq_hpf(&st->b2_hpf, 220.0f, 0.7071f);
+    /* Stem 3: Dark smooth rear-roof/D-pillar exhaust growl (185-1050 Hz) */
+    bq_hpf(&st->b2_hpf, 185.0f, 0.7071f);
     bq_lpf(&st->b2_lpf1, st->b2_lpf_fc, 0.5412f);
     bq_lpf(&st->b2_lpf2, st->b2_lpf_fc, 1.3065f);
     bq_bpf(&st->air_bp, sp->air_bp_hz, sp->air_bp_q);
 
-    /* Stem 4: Right-tweeter + quieter center VTG turbo/intake */
-    bq_bpf(&st->intake_bp, 1850.0f, 0.95f);
-    bq_hpf(&st->turbo_hpf, 1400.0f, 0.7071f);
+    /* Stem 4: Quiet, soft passenger-side VTG turbo/intake whisper */
+    bq_bpf(&st->intake_bp, 1350.0f, 0.85f);
+    bq_hpf(&st->turbo_hpf, 1100.0f, 0.7071f);
 
     /* Quadrature all-pass decorrelation pair for Logic 7 surround steering */
     st->ap_l1.c =  0.72f;
@@ -317,11 +317,11 @@ void asd_dsp_set_params(AsdDsp *st, const AsdParams *p) {
     uint8_t prev_preset = st->params.preset;
     st->params.preset = (p->preset < ASD_PRESET_COUNT) ? p->preset : 0;
     st->params.volume = asd_clamp(asd_isfinite(p->volume) ? p->volume : 0.0f, 0.0f, 1.0f);
-    st->params.hump_gain = asd_clamp(asd_isfinite(p->hump_gain) ? p->hump_gain : 1.0f, 0.0f, 1.5f);
-    st->params.high_gain = asd_clamp(asd_isfinite(p->high_gain) ? p->high_gain : 1.0f, 0.0f, 1.5f);
+    st->params.hump_gain = asd_clamp(asd_isfinite(p->hump_gain) ? p->hump_gain : 1.10f, 0.0f, 1.5f);
+    st->params.high_gain = asd_clamp(asd_isfinite(p->high_gain) ? p->high_gain : 0.85f, 0.0f, 1.5f);
     st->params.spatial_rear_gain = asd_clamp(asd_isfinite(p->spatial_rear_gain) ? p->spatial_rear_gain : 1.0f, 0.0f, 1.5f);
-    st->params.rear_door_gain = asd_clamp(asd_isfinite(p->rear_door_gain) ? p->rear_door_gain : 0.60f, 0.0f, 1.0f);
-    st->params.turbo_right_gain = asd_clamp(asd_isfinite(p->turbo_right_gain) ? p->turbo_right_gain : 0.85f, 0.0f, 1.5f);
+    st->params.rear_door_gain = asd_clamp(asd_isfinite(p->rear_door_gain) ? p->rear_door_gain : 0.75f, 0.0f, 1.0f);
+    st->params.turbo_right_gain = asd_clamp(asd_isfinite(p->turbo_right_gain) ? p->turbo_right_gain : 0.35f, 0.0f, 1.5f);
     st->params.high_attack_s = asd_clamp(asd_isfinite(p->high_attack_s) ? p->high_attack_s : 0.30f, 0.10f, 0.60f);
     st->params.high_release_s = asd_clamp(asd_isfinite(p->high_release_s) ? p->high_release_s : 0.05f, 0.02f, 0.25f);
     st->params.max_torque_nm = asd_clamp(asd_isfinite(p->max_torque_nm) ? p->max_torque_nm : 400.0f, 100.0f, 1200.0f);
@@ -618,8 +618,8 @@ static void render_block_internal(AsdDsp *st, float *mono_out, float *stereo_out
         spool_effort = tq_def > bst_def ? tq_def : bst_def;
     }
 
-    /* Stem 1 ("Горб" / underseat subs) target */
-    float b1_target = engine_alive ? (0.30f + 0.70f * asd_clamp(load_now * 1.15f, 0.0f, 1.0f)) : 0.0f;
+    /* Stem 1 ("Горб" / underseat subs + front low-end foundation) target */
+    float b1_target = engine_alive ? (0.36f + 0.64f * asd_clamp(load_now * 1.15f, 0.0f, 1.0f)) : 0.0f;
     if (st->smooth_rpm < 700.0f) {
         b1_target *= asd_clamp((st->smooth_rpm - 420.0f) / 280.0f, 0.0f, 1.0f);
     }
@@ -627,7 +627,7 @@ static void render_block_internal(AsdDsp *st, float *mono_out, float *stereo_out
         b1_target = asd_clamp(b1_target + 0.22f * spool_effort, 0.0f, 1.35f);
     }
 
-    /* Stem 3 ("Яркий верх" / rear roof exhaust) target */
+    /* Stem 3 ("Тёмный рык" / rear roof exhaust) target */
     float b2_target = 0.0f;
     int fast_cut = (!engine_alive) || st->tel.cut_active || (st->tel.torque_rate < -350.0f);
     float b2_thresh = asd_clamp(sp->b2_load_thresh + mode_b2_thresh_delta, 0.15f, 0.75f);
@@ -642,7 +642,7 @@ static void render_block_internal(AsdDsp *st, float *mono_out, float *stereo_out
         b2_target = asd_clamp(b2_target, 0.0f, 1.35f);
     }
 
-    /* Stem 4 (right-tweeter VTG turbo/intake) target */
+    /* Stem 4 (quiet passenger-side VTG turbo/intake) target */
     float turbo_target = 0.0f;
     if (engine_alive) {
         float rpm_spool = asd_clamp((st->smooth_rpm - 1150.0f) / 2200.0f, 0.0f, 1.0f);
@@ -663,12 +663,12 @@ static void render_block_internal(AsdDsp *st, float *mono_out, float *stereo_out
     float c_flt = 1.0f - asd_exp(-ASD_INV_SR / 0.160f);
     float c_thump = 1.0f - asd_exp(-ASD_INV_SR / 0.045f);
 
-    /* Update dynamic filters once per block */
+    /* Update dynamic filters once per block (rolled off above ~950-1050 Hz to avoid B47 clatter) */
     float load_filt = asd_clamp(st->smooth_load, 0.0f, 1.0f);
     float rpm_filt = asd_clamp((st->smooth_rpm - 800.0f) / 3800.0f, 0.0f, 1.0f);
     float b1_fc_t = sp->b1_lpf_idle_hz + (sp->b1_lpf_load_hz - sp->b1_lpf_idle_hz) * (0.65f * load_filt + 0.35f * rpm_filt);
-    float max_b2_ceil = stereo_mode ? 2200.0f : 1500.0f;
-    float b2_hi_target = stereo_mode ? asd_clamp(sp->b2_lpf_load_hz * 1.65f, 1100.0f, 2200.0f) : sp->b2_lpf_load_hz;
+    float max_b2_ceil = stereo_mode ? 1050.0f : 900.0f;
+    float b2_hi_target = stereo_mode ? asd_clamp(sp->b2_lpf_load_hz * 1.20f, 680.0f, 1050.0f) : sp->b2_lpf_load_hz;
     float b2_fc_t = sp->b2_lpf_idle_hz + (b2_hi_target - sp->b2_lpf_idle_hz) * (0.55f * load_filt + 0.45f * rpm_filt);
     float b2_ceil = stereo_mode ? max_b2_ceil : sp->b2_lpf_ceil_hz;
     if (b2_ceil > max_b2_ceil) b2_ceil = max_b2_ceil;
@@ -693,7 +693,7 @@ static void render_block_internal(AsdDsp *st, float *mono_out, float *stereo_out
 
     const float b1_scale = sp->b1_gain * st->params.hump_gain;
     const float b2_scale = sp->b2_gain * st->params.high_gain;
-    const float rd_scale = st->params.rear_door_gain * 0.65f; /* quieter rear doors matching roof distance */
+    const float rd_scale = st->params.rear_door_gain * 0.80f; /* warm baritone rear-door body */
     const float sp_rear  = st->params.spatial_rear_gain;
     const float tb_scale = sp->turbo_gain * st->params.turbo_right_gain;
     const float master_gain = sp->master_trim * st->params.volume * mode_master;
@@ -731,30 +731,30 @@ static void render_block_internal(AsdDsp *st, float *mono_out, float *stereo_out
         float pulse_mod = 0.55f + 0.45f * asd_sin(ph * 3.0f);
         s2 = asd_tanh(s2 * drive) + n_bp * (sp->b2_air_gain * pulse_mod * (0.35f + 0.65f * load_filt));
 
-        /* Stem 1: underseat subs body (45-220 Hz) + ZF 8HP shift-thump */
+        /* Stem 1: underseat subs + front low-end foundation (34-205 Hz) + ZF 8HP shift-thump */
         float body = bq_step(&st->b1_hpf, s1);
         body = bq_step(&st->b1_lpf1, body);
         body = bq_step(&st->b1_lpf2, body);
         body = body * st->env_b1 * b1_scale + 0.26f * thump * st->params.hump_gain;
 
-        /* Stem 2: rear-door exhaust mid-lows (140-420 Hz, quieter) + shift-thump punch */
-        float rd_src = s1 * 0.55f + s2 * 0.45f;
+        /* Stem 2: warm baritone rear-door low-mids (105-330 Hz) + shift-thump punch */
+        float rd_src = s1 * 0.70f + s2 * 0.30f;
         float rd = bq_step(&st->rd_hpf, rd_src);
         rd = bq_step(&st->rd_lpf, rd);
         rd = rd * (0.45f * st->env_b1 + 0.55f * st->env_b2) * rd_scale + 0.30f * thump * st->params.rear_door_gain;
 
-        /* Stem 3: rear roof/D-pillar exhaust highs (slow bloom, sharp cut) */
+        /* Stem 3: dark smooth rear-roof/D-pillar exhaust growl (slow bloom, sharp cut) */
         float roof = bq_step(&st->b2_hpf, s2);
         roof = bq_step(&st->b2_lpf1, roof);
         roof = bq_step(&st->b2_lpf2, roof);
         roof *= st->env_b2 * b2_scale;
 
-        /* Stem 4: right-tweeter + quieter center VTG turbo & intake rush */
+        /* Stem 4: quiet, soft passenger-side VTG turbo & intake whisper */
         float intake_n = bq_step(&st->intake_bp, n_raw);
         float t_osc = asd_sin((float)st->turbo_phase);
         float flt_mod = 0.5f + 0.5f * asd_sin(st->flutter_phase);
         float flutter = st->flutter_env * flt_mod * (0.65f * intake_n + 0.35f * t_osc);
-        float turbo_raw = (t_osc * 0.42f + intake_n * 0.78f) * st->env_turbo + flutter * 0.72f;
+        float turbo_raw = (t_osc * 0.28f + intake_n * 0.62f) * st->env_turbo + flutter * 0.45f;
         float turbo = bq_step(&st->turbo_hpf, turbo_raw) * tb_scale;
 
         /* Haas delay lines for rear depth */
@@ -781,9 +781,9 @@ static void render_block_internal(AsdDsp *st, float *mono_out, float *stereo_out
 
         if (mono_out) {
             /* Strictly pre-matrix mono sum: ZERO anti-phase cancellation */
-            float sum = (use_body + 0.55f * (isolate_stem == 2 ? rd : use_rd) +
+            float sum = (use_body + 0.65f * (isolate_stem == 2 ? rd : use_rd) +
                          (isolate_stem == 3 ? roof : roof * sp_rear) +
-                         0.65f * use_turbo) * m_g;
+                         0.35f * use_turbo) * m_g;
             float lim = soft_limit(sum);
             mono_out[i] = lim;
             float ab = asd_fabs(lim);
@@ -793,21 +793,21 @@ static void render_block_internal(AsdDsp *st, float *mono_out, float *stereo_out
         if (stereo_out) {
             float roof_l, roof_r, rd_l, rd_r;
             if (use_logic7) {
-                /* Strong L-R difference energy pushes exhaust highs to G31 rear roof speakers */
-                roof_l = ( 0.55f * use_rfl + 0.45f * use_roof) * sp_rear;
-                roof_r = (-0.55f * use_rfr - 0.45f * use_roof) * sp_rear;
-                /* Gentler rear-door steering, lower level to match perceived distance */
-                rd_l =  0.42f * use_rd;
-                rd_r = -0.28f * use_rd;
+                /* Strong L-R difference energy pushes exhaust growl to G31 rear roof speakers */
+                roof_l = ( 0.50f * use_rfl + 0.40f * use_roof) * sp_rear;
+                roof_r = (-0.50f * use_rfr - 0.40f * use_roof) * sp_rear;
+                /* Warm baritone rear-door steering */
+                rd_l =  0.52f * use_rd;
+                rd_r = -0.34f * use_rd;
             } else {
-                roof_l = 0.65f * use_rfl * sp_rear;
-                roof_r = 0.65f * use_rfr * sp_rear;
-                rd_l = 0.48f * use_rd;
-                rd_r = 0.48f * use_rd;
+                roof_l = 0.58f * use_rfl * sp_rear;
+                roof_r = 0.58f * use_rfr * sp_rear;
+                rd_l = 0.58f * use_rd;
+                rd_r = 0.58f * use_rd;
             }
-            /* Turbo/intake biased strongly to Front Right tweeter (+ quieter center bleed) */
-            float l = soft_limit((use_body + 0.22f * use_turbo + rd_l + roof_l) * m_g);
-            float r = soft_limit((use_body + 0.88f * use_turbo + rd_r + roof_r) * m_g);
+            /* Turbo/intake biased strongly to Front Right tweeter (R/L = 4.8), much quieter */
+            float l = soft_limit((use_body + 0.10f * use_turbo + rd_l + roof_l) * m_g);
+            float r = soft_limit((use_body + 0.48f * use_turbo + rd_r + roof_r) * m_g);
             stereo_out[i * 2u] = l;
             stereo_out[i * 2u + 1u] = r;
             float ab = asd_fabs(l) > asd_fabs(r) ? asd_fabs(l) : asd_fabs(r);
@@ -816,12 +816,12 @@ static void render_block_internal(AsdDsp *st, float *mono_out, float *stereo_out
 
         if (s51_out) {
             /* Discrete 5.1 layout: FL, FR, FC, LFE, RL, RR */
-            float fl  = soft_limit((0.25f * use_body + 0.15f * use_turbo) * m_g);
-            float fr  = soft_limit((0.25f * use_body + 0.88f * use_turbo) * m_g);
-            float fc  = soft_limit((0.22f * use_turbo + 0.12f * use_body) * m_g);
-            float lfe = soft_limit((0.90f * use_body) * m_g);
-            float rl  = soft_limit((0.55f * use_rd + 0.85f * use_rfl * sp_rear) * m_g);
-            float rr  = soft_limit((0.55f * use_rd + 0.85f * use_rfr * sp_rear) * m_g);
+            float fl  = soft_limit((0.45f * use_body + 0.20f * use_rd + 0.08f * use_turbo) * m_g);
+            float fr  = soft_limit((0.45f * use_body + 0.20f * use_rd + 0.48f * use_turbo) * m_g);
+            float fc  = soft_limit((0.30f * use_body + 0.16f * use_rd + 0.10f * use_turbo) * m_g);
+            float lfe = soft_limit((0.95f * use_body) * m_g);
+            float rl  = soft_limit((0.75f * use_rd + 0.65f * use_rfl * sp_rear) * m_g);
+            float rr  = soft_limit((0.75f * use_rd + 0.65f * use_rfr * sp_rear) * m_g);
             uint32_t base = i * 6u;
             s51_out[base + 0u] = f_to_s16(fl);
             s51_out[base + 1u] = f_to_s16(fr);

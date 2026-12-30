@@ -1,6 +1,6 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// ASD 20d v0.5.1 — iDrive 7 OAP app with MGU22 (ID8) 60 fps UI for BMW
+// ASD 20d v0.5.2 — iDrive 7 OAP app with MGU22 (ID8) 60 fps UI for BMW
 // G31/G30 LCI 520d (B47D20 MHEV + ZF 8HP + SA688 Harman Kardon).
 // Strict Node 8 / ES2017 compatible.
 var clientMod = require('./client');
@@ -225,7 +225,7 @@ function createController(ctx, deps) {
             try { xmlLines = audioProbeMod.readMediaConfigSnippets(null, probePathHelper); } catch (e) {}
             var sxStatus = getSmartxStatusJson();
             var parts = [];
-            parts.push('=== ASD-20D v0.5.1 DIAGNOSTIC BUNDLE ===');
+            parts.push('=== ASD-20D v0.5.2 DIAGNOSTIC BUNDLE ===');
             parts.push('at: ' + new Date().toISOString());
             parts.push('outputMode: ' + activeOutputMode() + ' (' + (uiMgu22.OUTPUT_SHORT[activeOutputMode()] || '?') + ')');
             parts.push('engineConnected: ' + engine.connected + ' err=' + (engine.lastError || ''));
@@ -322,8 +322,8 @@ function createController(ctx, deps) {
             preset: currentPreset(),
             outputMode: activeOutputMode(),
             volume: numSetting(settings, 'volume', 55),
-            humpPct: numSetting(settings, 'hump_pct', 100),
-            highPct: numSetting(settings, 'high_pct', 100),
+            humpPct: numSetting(settings, 'hump_pct', 110),
+            highPct: numSetting(settings, 'high_pct', 85),
             highAttackMs: numSetting(settings, 'high_attack', 300),
             highReleaseMs: numSetting(settings, 'high_release', 50),
             pedalPct: ped,
@@ -332,8 +332,8 @@ function createController(ctx, deps) {
             driveMode: driveMode,
             engineRun: engRun,
             spatialRearPct: numSetting(settings, 'spatial_rear_pct', 100),
-            rearDoorPct: numSetting(settings, 'rear_door_pct', 60),
-            turboRightPct: numSetting(settings, 'turbo_right_pct', 85),
+            rearDoorPct: numSetting(settings, 'rear_door_pct', 75),
+            turboRightPct: numSetting(settings, 'turbo_right_pct', 35),
             dtPedalMs: dpm,
             flags2: f2,
             pingCh: pingCh
@@ -451,10 +451,10 @@ function createController(ctx, deps) {
             gear: gearVal,
             volume: numSetting(settings, 'volume', 55),
             volEditing: volEditing,
-            humpPct: numSetting(settings, 'hump_pct', 100),
-            highPct: numSetting(settings, 'high_pct', 100),
-            rearDoorPct: numSetting(settings, 'rear_door_pct', 60),
-            turboRightPct: numSetting(settings, 'turbo_right_pct', 85),
+            humpPct: numSetting(settings, 'hump_pct', 110),
+            highPct: numSetting(settings, 'high_pct', 85),
+            rearDoorPct: numSetting(settings, 'rear_door_pct', 75),
+            turboRightPct: numSetting(settings, 'turbo_right_pct', 35),
             spatialRearPct: numSetting(settings, 'spatial_rear_pct', 100),
             highAttackMs: numSetting(settings, 'high_attack', 300),
             highReleaseMs: numSetting(settings, 'high_release', 50),
@@ -639,11 +639,11 @@ function createController(ctx, deps) {
         },
         resetDefaults: function () {
             settings.set('volume', 55);
-            settings.set('hump_pct', 100);
-            settings.set('high_pct', 100);
+            settings.set('hump_pct', 110);
+            settings.set('high_pct', 85);
             settings.set('spatial_rear_pct', 100);
-            settings.set('rear_door_pct', 60);
-            settings.set('turbo_right_pct', 85);
+            settings.set('rear_door_pct', 75);
+            settings.set('turbo_right_pct', 35);
             settings.set('logic7_matrix', true);
             settings.set('auto_drive_mode', true);
             settings.set('high_attack', 300);

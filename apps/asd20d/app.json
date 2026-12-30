@@ -2,7 +2,7 @@
   "id": "asd20d",
   "title": "ASD 20d",
   "description": "4-stem spatial Active Sound for BMW G31/G30 LCI 520d (B47D20 MHEV + ZF 8HP + SA688 HK) with MGU22 (ID8) 60 fps UI: underseat body, quieter rear-door mid-lows, Logic 7 rear-roof exhaust highs, and right-tweeter VTG turbo/intake. Predictive pedal/torque/boost/gear control. Read-only AVB/JACK/RAM diagnostics export.",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "vendor": "santtiaga",
   "loggingId": "A20D",
   "iconGlyph": "sound",
@@ -11,7 +11,7 @@
   ],
   "requires": {
     "mgu-deploy": "0.6.1",
-    "asd20d-engine": "0.5.1",
+    "asd20d-engine": "0.5.2",
     "idrive7-renderd": "2.1.19",
     "mgu-inputgate": "1.1.0"
   },
@@ -160,19 +160,19 @@
     },
     {
       "key": "hump_pct",
-      "label": "Stem 1 body subs (45-220 Hz)",
+      "label": "Stem 1 body subs (34-205 Hz)",
       "type": "number",
       "unit": "%",
-      "default": 100,
-      "steps": [0, 25, 50, 75, 100, 115, 130, 150]
+      "default": 110,
+      "steps": [0, 25, 50, 75, 100, 110, 125, 150]
     },
     {
       "key": "high_pct",
-      "label": "Stem 3 roof exhaust (350-2200 Hz)",
+      "label": "Stem 3 roof exhaust (185-1050 Hz)",
       "type": "number",
       "unit": "%",
-      "default": 100,
-      "steps": [0, 25, 50, 75, 100, 115, 130, 150]
+      "default": 85,
+      "steps": [0, 25, 50, 75, 85, 100, 120, 150]
     },
     {
       "key": "spatial_rear_pct",
@@ -184,19 +184,19 @@
     },
     {
       "key": "rear_door_pct",
-      "label": "Stem 2 rear doors (-5 dB dist)",
+      "label": "Stem 2 rear doors (105-330 Hz)",
       "type": "number",
       "unit": "%",
-      "default": 60,
-      "steps": [0, 20, 40, 60, 80, 100]
+      "default": 75,
+      "steps": [0, 25, 50, 75, 90, 100]
     },
     {
       "key": "turbo_right_pct",
-      "label": "Stem 4 right-tweeter turbo/intake",
+      "label": "Stem 4 quiet turbo/intake (FR)",
       "type": "number",
       "unit": "%",
-      "default": 85,
-      "steps": [0, 25, 50, 75, 85, 100, 125, 150]
+      "default": 35,
+      "steps": [0, 15, 25, 35, 50, 65, 85, 100, 125]
     },
     {
       "key": "logic7_matrix",

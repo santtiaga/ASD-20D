@@ -594,18 +594,18 @@ static void render_block_internal(AsdDsp *st, float *mono_out, float *stereo_out
                        (st->tel.stale_s < 1.20f);
     float master_target = engine_alive ? 1.0f : 0.0f;
 
-    /* Smooth RPM, load, and boost */
-    float rpm_alpha = 1.0f - asd_exp(-block_dt / 0.025f);
+    /* Smooth RPM, load, and boost (tightened for low-latency pedal response) */
+    float rpm_alpha = 1.0f - asd_exp(-block_dt / 0.010f);
     st->smooth_rpm += (pred_rpm - st->smooth_rpm) * rpm_alpha;
 
     float load_now = st->tel.load;
-    float load_alpha = 1.0f - asd_exp(-block_dt / 0.030f);
+    float load_alpha = 1.0f - asd_exp(-block_dt / 0.012f);
     st->smooth_load += (load_now - st->smooth_load) * load_alpha;
 
     float raw_boost = (st->tel.boost_bar >= 0.0f)
         ? asd_clamp(st->tel.boost_bar / 2.2f, 0.0f, 1.0f)
         : asd_clamp(load_now * asd_clamp((st->smooth_rpm - 1100.0f) / 1400.0f, 0.0f, 1.0f), 0.0f, 1.0f);
-    float boost_alpha = 1.0f - asd_exp(-block_dt / 0.045f);
+    float boost_alpha = 1.0f - asd_exp(-block_dt / 0.020f);
     st->smooth_boost += (raw_boost - st->smooth_boost) * boost_alpha;
 
     /* Classify Req - Act DME delta phase */
@@ -949,6 +949,121 @@ void asd_dsp_render_48k_combined8_s16(AsdDsp *st, int16_t *out8, uint32_t frames
             d[5] = buf_51[i * 6u + 3u];
             d[6] = buf_51[i * 6u + 4u];
             d[7] = buf_51[i * 6u + 5u];
+        }
+        done += chunk;
+    }
+}
+
+void asd_dsp_mix_48k_planar_f32(AsdDsp *st, float * const *ch_ptrs, uint32_t num_ch,
+                                uint32_t frames, uint8_t ping_ch, float mix_gain,
+                                double *ping_phase, double *ping_sub_phase, double *ping_clock_s) {
+    if (!st || !ch_ptrs || num_ch == 0u || frames == 0u) return;
+    float gain = asd_clamp(asd_isfinite(mix_gain) ? mix_gain : 1.0f, 0.0f, 1.0f);
+
+    if (st->params.on && ping_ch >= 1u && ping_ch <= 8u &&
+        ping_phase && ping_sub_phase && ping_clock_s) {
+        const double dt = 1.0 / (double)ASD_SR;
+        const double dphase = (double)(1000.0f * ASD_TWO_PI) * dt;
+        const double dsub   = (double)(80.0f * ASD_TWO_PI) * dt;
+        float amp = asd_clamp(st->params.volume * gain * 0.40f, 0.0f, 0.35f);
+        float peak = 0.0f;
+        for (uint32_t i = 0; i < frames; ++i) {
+            float gate = (*ping_clock_s < 1.0) ? 1.0f : 0.0f;
+            float s = asd_sin((float)(*ping_phase)) * amp * gate;
+            float sub = asd_sin((float)(*ping_sub_phase)) * amp * gate;
+            uint32_t target = (uint32_t)(ping_ch - 1u);
+            if (target < num_ch && ch_ptrs[target]) {
+                float val = (ping_ch == 4u && num_ch >= 6u) ? sub : s;
+                ch_ptrs[target][i] = soft_limit(ch_ptrs[target][i] + val);
+                float ab = asd_fabs(val);
+                if (ab > peak) peak = ab;
+            } else if (num_ch == 2u && ch_ptrs[0] && ch_ptrs[1]) {
+                if (ping_ch == 1u) ch_ptrs[0][i] = soft_limit(ch_ptrs[0][i] + s);
+                else if (ping_ch == 2u) ch_ptrs[1][i] = soft_limit(ch_ptrs[1][i] + s);
+                else if (ping_ch == 4u) {
+                    ch_ptrs[0][i] = soft_limit(ch_ptrs[0][i] + sub);
+                    ch_ptrs[1][i] = soft_limit(ch_ptrs[1][i] + sub);
+                } else {
+                    ch_ptrs[0][i] = soft_limit(ch_ptrs[0][i] + s);
+                    ch_ptrs[1][i] = soft_limit(ch_ptrs[1][i] + s);
+                }
+                float ab = asd_fabs(s);
+                if (ab > peak) peak = ab;
+            } else if (num_ch == 1u && ch_ptrs[0]) {
+                ch_ptrs[0][i] = soft_limit(ch_ptrs[0][i] + s);
+                float ab = asd_fabs(s);
+                if (ab > peak) peak = ab;
+            }
+            *ping_phase += dphase;
+            if (*ping_phase >= (double)ASD_TWO_PI) *ping_phase -= (double)ASD_TWO_PI;
+            *ping_sub_phase += dsub;
+            if (*ping_sub_phase >= (double)ASD_TWO_PI) *ping_sub_phase -= (double)ASD_TWO_PI;
+            *ping_clock_s += dt;
+            if (*ping_clock_s >= 3.0) *ping_clock_s -= 3.0;
+        }
+        st->last_peak = peak;
+        return;
+    }
+
+    float buf_mono[ASD20D_BLOCK_48K];
+    float buf_lr[ASD20D_BLOCK_48K * 2u];
+    int16_t buf_51[ASD20D_BLOCK_48K * 6u];
+    const float inv_s16 = 1.0f / 32767.0f;
+    uint32_t done = 0;
+
+    while (done < frames) {
+        uint32_t chunk = frames - done;
+        if (chunk > ASD20D_BLOCK_48K) chunk = ASD20D_BLOCK_48K;
+
+        if (num_ch == 1u) {
+            render_block_internal(st, buf_mono, NULL, NULL, chunk, 0, 0);
+            if (ch_ptrs[0]) {
+                float *dst = ch_ptrs[0] + done;
+                for (uint32_t i = 0; i < chunk; ++i) {
+                    dst[i] = soft_limit(dst[i] + buf_mono[i] * gain);
+                }
+            }
+        } else if (num_ch == 2u) {
+            render_block_internal(st, NULL, buf_lr, NULL, chunk, 1, 0);
+            for (uint32_t c = 0; c < 2u; ++c) {
+                if (!ch_ptrs[c]) continue;
+                float *dst = ch_ptrs[c] + done;
+                for (uint32_t i = 0; i < chunk; ++i) {
+                    dst[i] = soft_limit(dst[i] + buf_lr[i * 2u + c] * gain);
+                }
+            }
+        } else if (num_ch >= 6u && num_ch < 8u) {
+            render_block_internal(st, NULL, NULL, buf_51, chunk, 1, 0);
+            for (uint32_t c = 0; c < 6u; ++c) {
+                if (!ch_ptrs[c]) continue;
+                float *dst = ch_ptrs[c] + done;
+                for (uint32_t i = 0; i < chunk; ++i) {
+                    float s = (float)buf_51[i * 6u + c] * inv_s16 * gain;
+                    dst[i] = soft_limit(dst[i] + s);
+                }
+            }
+        } else if (num_ch >= 8u) {
+            render_block_internal(st, NULL, buf_lr, buf_51, chunk, 1, 0);
+            for (uint32_t i = 0; i < chunk; ++i) {
+                if (ch_ptrs[0]) ch_ptrs[0][done + i] = soft_limit(ch_ptrs[0][done + i] + buf_lr[i * 2u + 0u] * gain);
+                if (ch_ptrs[1]) ch_ptrs[1][done + i] = soft_limit(ch_ptrs[1][done + i] + buf_lr[i * 2u + 1u] * gain);
+                for (uint32_t c = 0; c < 6u; ++c) {
+                    if (!ch_ptrs[2u + c]) continue;
+                    float s = (float)buf_51[i * 6u + c] * inv_s16 * gain;
+                    ch_ptrs[2u + c][done + i] = soft_limit(ch_ptrs[2u + c][done + i] + s);
+                }
+            }
+        } else {
+            /* 3..5ch fallback: mix L/R onto first two channels, mono onto remaining */
+            render_block_internal(st, buf_mono, buf_lr, NULL, chunk, 1, 0);
+            for (uint32_t c = 0; c < num_ch; ++c) {
+                if (!ch_ptrs[c]) continue;
+                float *dst = ch_ptrs[c] + done;
+                for (uint32_t i = 0; i < chunk; ++i) {
+                    float s = (c < 2u) ? buf_lr[i * 2u + c] : buf_mono[i];
+                    dst[i] = soft_limit(dst[i] + s * gain);
+                }
+            }
         }
         done += chunk;
     }

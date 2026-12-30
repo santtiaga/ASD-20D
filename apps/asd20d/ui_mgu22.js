@@ -1,6 +1,6 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// MGU22 (iDrive 8) 60 fps GPU + software fallback UI for ASD-20D v0.3.6.
+// MGU22 (iDrive 8) 60 fps GPU + software fallback UI for ASD-20D v0.4.0.
 // Built directly on the OEM visual system from santtiaga/25-IHKA
 // (mgu22_theme.js, mgu22_assets.js, scale_geometry.js).
 // Strict Node 8 / ES2017 compatible.
@@ -17,7 +17,7 @@ var TABS = [
 
 var PROBE_ROWS_PER_PAGE = 7;
 
-var OUTPUT_SHORT = ['OVERLAY 24K', 'CARPLAY MIX', 'SMARTX 5.1', 'AVB GW5 5.1', 'NAVI 24K'];
+var OUTPUT_SHORT = ['OVERLAY 24K', 'CARPLAY MIX', 'SMARTX 5.1', 'AVB GW5 5.1', 'NAVI 24K', 'SMARTX PLG'];
 var MODE_LABELS = ['COMFORT', 'ECO PRO', 'SPORT', 'SPORT+'];
 
 var VOLUME_STEPS = 25;
@@ -383,7 +383,7 @@ function renderDebugTab(cv, t, vm, actions) {
     var width = p.w - p.padX * 2;
     var eng = vm.engine;
 
-    MGU22.drawSectionLabel(cv, t, innerX, 128, 'ASD-20D v0.3.6 ENGINE & AUDIO MANAGER DIAGNOSTICS');
+    MGU22.drawSectionLabel(cv, t, innerX, 128, 'ASD-20D v0.4.0 ENGINE & AUDIO MANAGER DIAGNOSTICS');
     var logSummary = vm.engineLogLast
         ? truncText(vm.engineLogLast, 62)
         : ('mix blocks: ' + (eng ? eng.mixedBlocks : 0));

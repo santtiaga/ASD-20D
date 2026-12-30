@@ -202,6 +202,13 @@ void asd_dsp_render_48k_51_s16(AsdDsp *st, int16_t *out, uint32_t frames);
 /* Render `frames` 8ch combined (ch 0..1 stereo Logic 7 + ch 2..7 discrete 5.1) in a SINGLE pass. */
 void asd_dsp_render_48k_combined8_s16(AsdDsp *st, int16_t *out8, uint32_t frames);
 
+/* Additively mix 48 kHz float32 synthesis (or channel ping when ping_ch in 1..8) directly into
+ * planar per-channel SmartX output buffers (`1ch` mono, `2ch` Logic 7 stereo, `6ch` 5.1, `8ch` combined).
+ * Zero heap allocation, zero libm, soft-clip protected. */
+void asd_dsp_mix_48k_planar_f32(AsdDsp *st, float * const *ch_ptrs, uint32_t num_ch,
+                                uint32_t frames, uint8_t ping_ch, float mix_gain,
+                                double *ping_phase, double *ping_sub_phase, double *ping_clock_s);
+
 /* Render isolated single stem into 48 kHz stereo float for acoustic verification tests.
  * stem: 1=body, 2=rear_door, 3=roof_exhaust, 4=turbo_intake. */
 void asd_dsp_render_stem_stereo_f32(AsdDsp *st, float *out_lr, uint32_t frames, int stem);

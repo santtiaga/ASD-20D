@@ -16,6 +16,7 @@
 #include "asd20d_dsp.h"
 #include "carplay_client.h"
 #include "protocol.h"
+#include "smartx_shm.h"
 #include "symver.h"
 
 #include <dirent.h>
@@ -31,6 +32,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -120,6 +122,8 @@ static struct {
     uint8_t  carplay_ready;
 } g_stat;
 
+static AsdSmartxShm *g_smartx_shm = NULL;
+
 static double now_mono_s(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -130,6 +134,52 @@ static uint64_t now_mono_us(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)(ts.tv_nsec / 1000l);
+}
+
+static uint64_t now_mono_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static void log_msg(const char *msg, const char *detail);
+
+static AsdSmartxShm *setup_smartx_shm(const char *path, const char *drop_user) {
+    if (!path || !path[0]) return NULL;
+    int fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0660);
+    if (fd < 0) {
+        log_msg("smartx shm open failed", strerror(errno));
+        return NULL;
+    }
+    if (ftruncate(fd, (off_t)sizeof(AsdSmartxShm)) != 0) {
+        log_msg("smartx shm ftruncate failed", strerror(errno));
+        close(fd);
+        return NULL;
+    }
+    if (geteuid() == 0) {
+        uid_t owner_uid = (uid_t)-1;
+        if (drop_user && drop_user[0]) {
+            struct passwd *pw = getpwnam(drop_user);
+            if (pw) owner_uid = pw->pw_uid;
+        }
+        gid_t audio_gid = (gid_t)4030; /* ent_audio (AlsaRoutingAdapters) */
+        struct group *gr = getgrnam("ent_audio");
+        if (gr) audio_gid = gr->gr_gid;
+        (void)fchown(fd, owner_uid, audio_gid);
+    }
+    (void)fchmod(fd, 0660);
+    void *p = mmap(NULL, sizeof(AsdSmartxShm), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) {
+        log_msg("smartx shm mmap failed", strerror(errno));
+        return NULL;
+    }
+    AsdSmartxShm *shm = (AsdSmartxShm *)p;
+    if (!asd_shm_is_valid(shm)) {
+        asd_shm_init_header(shm);
+    }
+    log_msg("smartx shm ready", path);
+    return shm;
 }
 
 static void sleep_ms(int ms) {
@@ -504,8 +554,11 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
         if (rate_u <= 24000ul) {
             /* Overlay 24 kHz (per=128, buf=512): ~10.7 ms instead of 18.7 ms */
             target_fill = per_frames + block_frames;
+        } else if (per_frames <= 256ul) {
+            /* Low-latency patched SmartX/AVB 48 kHz (per=128..256): ~8.0..10.7 ms */
+            target_fill = per_frames + block_frames;
         } else {
-            /* SmartX/AVB 48 kHz (per=1024, buf=3072): ~32.0 ms instead of 48.0 ms */
+            /* Stock SmartX/AVB 48 kHz (per=1024, buf=3072): ~32.0 ms instead of 48.0 ms */
             target_fill = per_frames + block_frames * 2ul;
         }
     } else {
@@ -855,7 +908,7 @@ static int ask_is_sane(const AsdAsk *a) {
            asd_isfinite(a->dt_torque_s) && a->dt_torque_s >= 0.0f && a->dt_torque_s <= 5.0f &&
            a->fresh <= ASD_FRESH_BOTH &&
            a->preset < ASD_PRESET_COUNT &&
-           a->output_mode <= ASD_OUT_SMARTX_NAVI &&
+           a->output_mode <= ASD_OUT_SMARTX_PLUGIN &&
            a->volume <= 100u && a->hump_pct <= 150u && a->high_pct <= 150u &&
            a->high_attack_10ms >= 10u && a->high_attack_10ms <= 60u &&
            a->high_release_10ms >= 2u && a->high_release_10ms <= 25u &&
@@ -1705,6 +1758,8 @@ int main(int argc, char **argv) {
         else log_msg("open avb diag failed", strerror(errno));
     }
 
+    g_smartx_shm = setup_smartx_shm(ASD20D_SMARTX_SHM_PATH, user);
+
     if (geteuid() == 0) {
         (void)setpriority(PRIO_PROCESS, 0, -10);
     }
@@ -1789,7 +1844,9 @@ int main(int argc, char **argv) {
                 log_msg("client connected", NULL);
                 pthread_mutex_lock(&g_mu);
                 g_ask.on = 0;
+                AsdAsk off_ask = g_ask;
                 pthread_mutex_unlock(&g_mu);
+                if (g_smartx_shm) asd_shm_write_ask(g_smartx_shm, &off_ask, 1u, now_mono_ns());
                 cp_ask_shadow.on = 0;
             }
         }
@@ -1808,7 +1865,9 @@ int main(int argc, char **argv) {
                 client = -1;
                 pthread_mutex_lock(&g_mu);
                 g_ask.on = 0;
+                AsdAsk off_ask = g_ask;
                 pthread_mutex_unlock(&g_mu);
+                if (g_smartx_shm) asd_shm_write_ask(g_smartx_shm, &off_ask, 1u, now_mono_ns());
                 cp_ask_shadow.on = 0;
                 break;
             }
@@ -1842,6 +1901,7 @@ int main(int argc, char **argv) {
             g_ask_flags |= new_flags;
             g_active_mode = rx.output_mode;
             pthread_mutex_unlock(&g_mu);
+            if (g_smartx_shm) asd_shm_write_ask(g_smartx_shm, &merged, new_flags, now_mono_ns());
 
             int ping_active = (rx.ping_ch > 0u) ? 1 : 0;
             if ((int)rx.on != last_logged_on ||
@@ -2030,6 +2090,29 @@ int main(int argc, char **argv) {
 
             if (mode == ASD_OUT_CARPLAY_MIX) {
                 say.state = !want_on ? ASD_ST_CLOSED : (g_stat.carplay_ready ? ASD_ST_RUNNING : ASD_ST_CARPLAY_WAIT);
+            } else if (mode == ASD_OUT_SMARTX_PLUGIN) {
+                AsdSmartxStat pst;
+                if (!want_on) {
+                    say.state = ASD_ST_CLOSED;
+                } else if (g_smartx_shm && asd_shm_read_stat(g_smartx_shm, &pst) && pst.plugin_mono_ns > 0ull) {
+                    uint64_t now_ns = now_mono_ns();
+                    uint64_t age_ns = (now_ns >= pst.plugin_mono_ns) ? (now_ns - pst.plugin_mono_ns) : 0ull;
+                    say.realtime = 1u;
+                    say.level_pct = pst.level_pct;
+                    say.band1_pct = pst.band1_pct;
+                    say.band2_pct = pst.band2_pct;
+                    say.rear_pct = pst.rear_pct;
+                    say.turbo_pct = pst.turbo_pct;
+                    say.cut_active = pst.cut_active;
+                    say.delta_phase = pst.delta_phase;
+                    say.delta_tq_pct = pst.delta_tq_pct;
+                    say.eff_rpm = pst.eff_rpm;
+                    say.max_block_us = pst.max_block_us;
+                    say.mixed_blocks = pst.mixed_blocks;
+                    say.state = (age_ns <= 1000000000ull) ? ASD_ST_RUNNING : ASD_ST_NO_INPUT;
+                } else {
+                    say.state = ASD_ST_NO_INPUT;
+                }
             } else {
                 say.state = alsa_running
                     ? ((last_moved > 0.0 && now - last_moved > 0.5) ? ASD_ST_STALLED : ASD_ST_RUNNING)
@@ -2043,7 +2126,9 @@ int main(int argc, char **argv) {
                 client = -1;
                 pthread_mutex_lock(&g_mu);
                 g_ask.on = 0;
+                AsdAsk off_ask = g_ask;
                 pthread_mutex_unlock(&g_mu);
+                if (g_smartx_shm) asd_shm_write_ask(g_smartx_shm, &off_ask, 1u, now_mono_ns());
                 cp_ask_shadow.on = 0;
             }
         }

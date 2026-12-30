@@ -1,0 +1,280 @@
+/* SPDX-License-Identifier: MIT
+ * Host-side C++ unit test for libasd20d_smartx_plugin.so using a mock
+ * SmartX 4.0.23 runtime and mock OEM mgu.mixer plugin library.
+ */
+#include "smartx_abi_4_0_23.hpp"
+#include "protocol.h"
+#include "smartx_shm.h"
+
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <list>
+#include <map>
+#include <string>
+#include <vector>
+
+static uint64_t nowNs() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
+}
+
+struct MockConfig final : public IasAudio::IasIGenericAudioCompConfig {
+    IasAudio::IasStreamPointerList streams;
+    IasAudio::IasStreamMappingMap mapping;
+
+    void addStreamToProcess(IasAudio::IasAudioStream* s, const std::string&) override {
+        streams.push_back(s);
+    }
+    void addStreamMapping(IasAudio::IasAudioStream* inS, const std::string&,
+                          IasAudio::IasAudioStream* outS, const std::string&) override {
+        mapping[outS].push_back(inS);
+    }
+    const void* getStreamIdList() const override { return nullptr; }
+    const void* getStreamMappingIds() const override { return nullptr; }
+    const IasAudio::IasStreamPointerList& getStreams() const override { return streams; }
+    const IasAudio::IasStreamMappingMap& getStreamMapping() const override { return mapping; }
+    const void* getPinNameMap() const override { return nullptr; }
+    const void* getProperties() const override { return nullptr; }
+    void setProperties(const IasAudio::IasProperties&) override {}
+    void setModuleLayout(uint32_t) override {}
+    uint32_t getModuleLayout() const override { return 0; }
+    int getStreamId(const std::string&, int&) const override { return 0; }
+    int getPinName(int, std::string&) const override { return 0; }
+    int getStreamById(IasAudio::IasAudioStream**, int) const override { return 0; }
+};
+
+static IasAudio::IasAudioStream* makeMockStream(uint32_t numCh, uint32_t sid,
+                                                std::vector<std::vector<float>>& storage,
+                                                uint32_t frames) {
+    auto* s = static_cast<IasAudio::IasAudioStream*>(std::calloc(1, sizeof(IasAudio::IasAudioStream)));
+    *reinterpret_cast<uint32_t*>(reinterpret_cast<char*>(s) + 0x28) = numCh;
+    *reinterpret_cast<uint32_t*>(reinterpret_cast<char*>(s) + 0x2c) = sid;
+    storage.assign(numCh, std::vector<float>(frames, 0.0f));
+    auto* ptrs = new std::vector<float*>(numCh, nullptr);
+    for (uint32_t c = 0; c < numCh; ++c) (*ptrs)[c] = storage[c].data();
+    *reinterpret_cast<std::vector<float*>**>(reinterpret_cast<char*>(s) + 0x68) = ptrs;
+    return s;
+}
+
+static void freeMockStream(IasAudio::IasAudioStream* s) {
+    auto* ptrs = *reinterpret_cast<std::vector<float*>**>(reinterpret_cast<char*>(s) + 0x68);
+    delete ptrs;
+    std::free(s);
+}
+
+static float rms(const std::vector<float>& v) {
+    double sum = 0.0;
+    for (float x : v) sum += static_cast<double>(x) * static_cast<double>(x);
+    return static_cast<float>(std::sqrt(sum / (v.empty() ? 1.0 : static_cast<double>(v.size()))));
+}
+
+int main(int argc, char** argv) {
+    if (argc < 4) {
+        std::fprintf(stderr, "Usage: %s <plugin.so> <mock_orig.so> <tmp_dir>\n", argv[0]);
+        return 2;
+    }
+    const std::string pluginPath = argv[1];
+    const std::string mockOrigPath = argv[2];
+    const std::string tmpDir = argv[3];
+    const std::string shmPath = tmpDir + "/asd20d_smartx_shm_test";
+    const std::string confPath = tmpDir + "/plugin.conf";
+
+    /* 1. Create and initialize SHM */
+    int fd = ::open(shmPath.c_str(), O_CREAT | O_RDWR | O_TRUNC, 0600);
+    assert(fd >= 0);
+    assert(::ftruncate(fd, static_cast<off_t>(sizeof(AsdSmartxShm))) == 0);
+    auto* shm = static_cast<AsdSmartxShm*>(
+        ::mmap(nullptr, sizeof(AsdSmartxShm), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+    ::close(fd);
+    assert(shm != MAP_FAILED);
+    asd_shm_init_header(shm);
+
+    /* 2. Write plugin config wrapping mgu.mixer */
+    {
+        FILE* fp = std::fopen(confPath.c_str(), "w");
+        assert(fp != nullptr);
+        std::fprintf(fp, "wrap_type=mgu.mixer\norig_plugin=%s\nshm_path=%s\nmix_sample_rate=48000\nmax_mix_gain=0.70\n",
+                     mockOrigPath.c_str(), shmPath.c_str());
+        std::fclose(fp);
+    }
+    ::setenv("ASD20D_PLUGIN_CONF", confPath.c_str(), 1);
+
+    /* 3. Load plugin exactly like IasPluginEngine::loadPluginLibraries() */
+    void* h = ::dlopen(pluginPath.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!h) {
+        std::fprintf(stderr, "dlopen failed: %s\n", ::dlerror());
+        return 1;
+    }
+    using InfoFn = Ias::IasModuleInfo (*)();
+    using CreateFn = Ias::IasModuleInterface* (*)();
+    using DestroyFn = void (*)(Ias::IasModuleInterface*);
+    auto infoFn = reinterpret_cast<InfoFn>(::dlsym(h, "getModuleInfo"));
+    auto createFn = reinterpret_cast<CreateFn>(::dlsym(h, "create"));
+    auto destroyFn = reinterpret_cast<DestroyFn>(::dlsym(h, "destroy"));
+    assert(infoFn && createFn && destroyFn);
+
+    Ias::IasModuleInfo info = infoFn();
+    assert(info.mTypeName == "smartx-audio-modules");
+    std::printf("PASS: getModuleInfo() == '%s'\n", info.mTypeName.c_str());
+
+    Ias::IasModuleInterface* iface = createFn();
+    auto* lib = dynamic_cast<IasAudio::IasPluginLibrary*>(iface);
+    assert(lib != nullptr);
+    std::printf("PASS: dynamic_cast<IasPluginLibrary*>(create()) succeeded\n");
+
+    /* 4. Prepare active engine telemetry in SHM (mode 5, 3200 RPM, 320 Nm) */
+    AsdAsk ask;
+    std::memset(&ask, 0, sizeof(ask));
+    ask.magic = ASD20D_ASK_MAGIC;
+    ask.rpm = 3200.0f;
+    ask.torque_nm = 320.0f;
+    ask.max_torque_nm = 400.0f;
+    ask.speed_kmh = 85.0f;
+    ask.dt_s = 0.02f;
+    ask.dt_torque_s = 0.02f;
+    ask.on = 1u;
+    ask.fresh = ASD_FRESH_BOTH;
+    ask.preset = ASD_PRESET_B57_SPORT;
+    ask.output_mode = ASD_OUT_SMARTX_PLUGIN;
+    ask.volume = 65u;
+    ask.hump_pct = 100u;
+    ask.high_pct = 100u;
+    ask.high_attack_10ms = 20u;
+    ask.high_release_10ms = 5u;
+    ask.pedal_pct = 75u;
+    ask.boost_002bar = 80u;
+    ask.gear = 3;
+    ask.drive_mode = ASD_MODE_SPORT;
+    ask.engine_run = 3u;
+    ask.spatial_rear_pct = 100u;
+    ask.rear_door_pct = 60u;
+    ask.turbo_right_pct = 100u;
+    ask.dt_pedal_ms = 20u;
+    ask.flags2 = ASD_FLAG2_PEDAL_FRESH | ASD_FLAG2_BOOST_FRESH | ASD_FLAG2_LOGIC7;
+    asd_shm_write_ask(shm, &ask, 31u, nowNs());
+
+    /* 5. Test wrapped mgu.mixer on 6ch 5.1 @ 48 kHz (must mix additively onto OEM audio) */
+    const uint32_t frames = 256;
+    std::vector<std::vector<float>> inData, outData6;
+    IasAudio::IasAudioStream* inStream = makeMockStream(2, 1, inData, frames);
+    IasAudio::IasAudioStream* outStream6 = makeMockStream(6, 2, outData6, frames);
+    MockConfig cfg6;
+    cfg6.addStreamMapping(inStream, "in0", outStream6, "out0");
+
+    IasAudio::IasGenericAudioComp* mod = lib->createModule(&cfg6, "mgu.mixer", "BRZ_2_mix");
+    assert(mod != nullptr && mod->mCore != nullptr && mod->mCmdInterface != nullptr);
+    mod->mCore->mFrameLength = frames;
+    mod->mCore->mSampleRate = 48000u;
+    assert(mod->mCore->init() == IasAudio::eIasAudioProcOK);
+
+    /* Run 50 blocks (~267 ms) so body, turbo, and roof_exhaust envelopes bloom cleanly */
+    for (int b = 0; b < 50; ++b) {
+        asd_shm_write_ask(shm, &ask, 31u, nowNs());
+        assert(mod->mCore->processChild() == IasAudio::eIasAudioProcOK);
+    }
+
+    auto deltaRms = [](const std::vector<float>& v, float ref) {
+        double sum = 0.0;
+        for (float x : v) {
+            double d = static_cast<double>(x) - static_cast<double>(ref);
+            sum += d * d;
+        }
+        return static_cast<float>(std::sqrt(sum / (v.empty() ? 1.0 : static_cast<double>(v.size()))));
+    };
+
+    float rIn = rms(inData[0]);
+    float rOemRef = 0.05f;
+    float dLfe = deltaRms(outData6[3], rOemRef);
+    float dFr = deltaRms(outData6[1], rOemRef);
+    float dRl = deltaRms(outData6[4], rOemRef);
+    float dRr = deltaRms(outData6[5], rOemRef);
+    assert(rIn == 0.0f); /* Input stream MUST stay untouched! */
+    assert(dLfe > 0.05f);
+    assert(dFr > 0.01f);
+    assert(dRl > 0.01f);
+    assert(dRr > 0.01f);
+    std::printf("PASS: wrapped mgu.mixer 6ch 5.1 additive mix delta (LFE=%.4f FR=%.4f RL=%.4f RR=%.4f, input untouched=%.4f)\n",
+                dLfe, dFr, dRl, dRr, rIn);
+
+    /* Check SHM stat readback */
+    AsdSmartxStat st;
+    assert(asd_shm_read_stat(shm, &st));
+    assert(st.wrapped_ok == 1u);
+    assert(st.channels == 6u);
+    assert(st.sample_rate == 48000u);
+    assert(st.mixed_blocks == 50u);
+    assert(st.level_pct > 0u);
+    assert(std::strcmp(st.wrapped_type, "mgu.mixer") == 0);
+    std::printf("PASS: SHM stat readback (blocks=%u level=%u%% max_us=%u wrapped=%s)\n",
+                st.mixed_blocks, st.level_pct, st.max_block_us, st.wrapped_type);
+
+    /* 6. Test stale SHM fade-to-silence (OEM passthrough preserved at 0.05f) */
+    asd_shm_write_ask(shm, &ask, 0u, nowNs() - 2000000000ull);
+    for (int b = 0; b < 200; ++b) {
+        assert(mod->mCore->processChild() == IasAudio::eIasAudioProcOK);
+    }
+    float rAfterFade = rms(outData6[3]);
+    assert(std::fabs(rAfterFade - rOemRef) < 0.002f);
+    std::printf("PASS: stale SHM fades cleanly to OEM passthrough (%.4f ~= %.4f)\n", rAfterFade, rOemRef);
+
+    lib->destroyModule(mod);
+    freeMockStream(inStream);
+    freeMockStream(outStream6);
+
+    /* 7. Test 24 kHz BRZ_1 safety guard (must NEVER modify audio) */
+    std::vector<std::vector<float>> br1In, br1Out;
+    IasAudio::IasAudioStream* s24In = makeMockStream(1, 10, br1In, 128);
+    IasAudio::IasAudioStream* s24Out = makeMockStream(1, 11, br1Out, 128);
+    MockConfig cfg24;
+    cfg24.addStreamMapping(s24In, "in", s24Out, "out");
+    IasAudio::IasGenericAudioComp* mod24 = lib->createModule(&cfg24, "mgu.mixer", "BRZ_1_mix");
+    assert(mod24 != nullptr);
+    mod24->mCore->mFrameLength = 128;
+    mod24->mCore->mSampleRate = 24000u;
+    assert(mod24->mCore->init() == IasAudio::eIasAudioProcOK);
+    asd_shm_write_ask(shm, &ask, 31u, nowNs());
+    assert(mod24->mCore->processChild() == IasAudio::eIasAudioProcOK);
+    assert(std::fabs(rms(br1Out[0]) - rOemRef) < 1e-5f);
+    std::printf("PASS: 24 kHz BRZ_1 safety guard leaves handsfree/speech untouched (%.4f)\n", rms(br1Out[0]));
+    lib->destroyModule(mod24);
+    freeMockStream(s24In);
+    freeMockStream(s24Out);
+
+    /* 8. Test standalone asd20d.synth 2ch stereo */
+    std::vector<std::vector<float>> synData;
+    IasAudio::IasAudioStream* synStream = makeMockStream(2, 20, synData, frames);
+    MockConfig cfgSyn;
+    cfgSyn.addStreamToProcess(synStream, "main");
+    IasAudio::IasGenericAudioComp* modSyn = lib->createModule(&cfgSyn, "asd20d.synth", "asd_standalone");
+    assert(modSyn != nullptr);
+    modSyn->mCore->mFrameLength = frames;
+    modSyn->mCore->mSampleRate = 48000u;
+    assert(modSyn->mCore->init() == IasAudio::eIasAudioProcOK);
+    for (int b = 0; b < 20; ++b) {
+        asd_shm_write_ask(shm, &ask, 31u, nowNs());
+        assert(modSyn->mCore->processChild() == IasAudio::eIasAudioProcOK);
+    }
+    assert(rms(synData[0]) > 0.01f && rms(synData[1]) > 0.01f);
+    std::printf("PASS: standalone asd20d.synth 2ch stereo (L=%.4f R=%.4f)\n",
+                rms(synData[0]), rms(synData[1]));
+    lib->destroyModule(modSyn);
+    freeMockStream(synStream);
+
+    destroyFn(iface);
+    ::dlclose(h);
+    ::munmap(shm, sizeof(AsdSmartxShm));
+    ::unlink(shmPath.c_str());
+    ::unlink(confPath.c_str());
+    std::printf("SUMMARY: SMARTX PLUGIN TESTS ALL PASSED\n");
+    return 0;
+}

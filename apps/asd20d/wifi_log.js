@@ -17,10 +17,10 @@ var FALLBACK_HOST = '172.16.222.97';
 
 var MAX_FILE_BYTES = 4 * 1024 * 1024;
 var MAX_TOTAL_BYTES = 16 * 1024 * 1024;
-var MAX_SYSTEM_FILE_BYTES = 16 * 1024 * 1024;
-var MAX_SYSTEM_TOTAL_BYTES = 128 * 1024 * 1024;
+var MAX_SYSTEM_FILE_BYTES = 24 * 1024 * 1024;
+var MAX_SYSTEM_TOTAL_BYTES = 256 * 1024 * 1024;
 var MAX_FILES = 128;
-var MAX_SYSTEM_FILES = 640;
+var MAX_SYSTEM_FILES = 1500;
 var MAX_SCAN_PER_ROOT = 16384;
 var SAFE_NAME_RE = /^[A-Za-z0-9_.-]{1,120}$/;
 
@@ -30,19 +30,28 @@ var ALLOW_DIRS = [
     { tag: 'alsa',         dir: '/usr/share/alsa/alsa.conf.d', exts: ['.conf'] }
 ];
 
-// Exact read-only allowlist for AVB / AudioManager / SOME-IP runtime inspection.
+// Exact read-only allowlist for AVB / AudioManager / SOME-IP / SmartX runtime inspection.
 // Tar entries keep the original relative filesystem tree layout.
 var SYSTEM_BINARIES = [
     { path: '/usr/bin/AudioManager', archivePath: 'usr/bin/AudioManager' },
     { path: '/usr/bin/AVBSourceSinkController', archivePath: 'usr/bin/AVBSourceSinkController' },
     { path: '/usr/bin/avb_streamhandler_app_someip', archivePath: 'usr/bin/avb_streamhandler_app_someip' },
     { path: '/usr/bin/AlsaRoutingAdapters', archivePath: 'usr/bin/AlsaRoutingAdapters' },
+    { path: '/usr/bin/narrowwidebandcontroller', archivePath: 'usr/bin/narrowwidebandcontroller' },
+    { path: '/usr/bin/handsfreeaudio', archivePath: 'usr/bin/handsfreeaudio' },
+    { path: '/usr/bin/simplehandsfree', archivePath: 'usr/bin/simplehandsfree' },
+    { path: '/usr/bin/oapcontroller', archivePath: 'usr/bin/oapcontroller' },
+    { path: '/usr/sbin/gptp_daemon', archivePath: 'usr/sbin/gptp_daemon' },
+    { path: '/usr/bin/gptp_daemon', archivePath: 'usr/bin/gptp_daemon' },
     { path: '/usr/bin/vsomeipd', archivePath: 'usr/bin/vsomeipd' },
     { path: '/usr/bin/routingmanagerd', archivePath: 'usr/bin/routingmanagerd' },
     { path: '/usr/bin/mediaengine', archivePath: 'usr/bin/mediaengine' },
     { path: '/usr/bin/mediaddpserver', archivePath: 'usr/bin/mediaddpserver' },
     { path: '/usr/bin/jackd', archivePath: 'usr/bin/jackd' },
     { path: '/usr/lib/audiomanager/control/libPluginControlInterfaceBMW.so', archivePath: 'usr/lib/audiomanager/control/libPluginControlInterfaceBMW.so' },
+    { path: '/usr/lib/libias-audio-smartx.so.4.0.23', archivePath: 'usr/lib/libias-audio-smartx.so.4.0.23' },
+    { path: '/usr/lib/pluginias-audio-modules.so', archivePath: 'usr/lib/pluginias-audio-modules.so' },
+    { path: '/usr/lib/libschedconfig.so.1', archivePath: 'usr/lib/libschedconfig.so.1' },
     { path: '/usr/lib/pluginias-media_transport-avb_configuration_bmw_mgu_harman.so', archivePath: 'usr/lib/pluginias-media_transport-avb_configuration_bmw_mgu_harman.so' },
     { path: '/usr/lib/pluginias-media_transport-avb_configuration_bmw_mgu.so_withclasschanges', archivePath: 'usr/lib/pluginias-media_transport-avb_configuration_bmw_mgu.so_withclasschanges' },
     { path: '/usr/lib/pluginias-media_transport-avb_configuration_bmw_mgu.so', archivePath: 'usr/lib/pluginias-media_transport-avb_configuration_bmw_mgu.so' },
@@ -312,23 +321,35 @@ function collectSystemBinaryFiles(opts) {
     // Discover JACK/CommonAPI/SOME-IP/IAS/AudioManager libraries, FIDL/FDEPL,
     // systemd units/drop-ins/init scripts, configs, and DBus policies.
     // Never follow symlinks into the archive; record matching lib symlinks instead.
-    var LIB_RE = /^(lib(jack|jackserver)|libasound(_module_(pcm|rate)_(smartx|avb))?|libcom\.intel\.ias\.media_transport\.avb_control(\.[^/]+)?|libde\.bmw\.infotainment\.am(\.[^/]+)?|libcommonapi(-someip|-dbus)?|libvsomeip[^/]*|libias-[^/]*|libaudiomanager[^/]*|libaudioprotobufs[^/]*|libplugin[^/]*|libsmartx[^/]*|pluginias-[^/]*)\.so([._-].*)?$/;
-    var UNIT_KW_RE = /(jack|avb|smartx|alsa|audio|sound|audiomanager|someip|vsomeip|commonapi|media|ram|oap|asd|dlt|cinemo|routing|speech)/;
+    var LIB_RE = /^(lib(jack|jackserver)|libasound(_module_(pcm|rate)_(smartx|avb))?|libcom\.intel\.ias\.media_transport\.avb_control(\.[^/]+)?|libde\.bmw\.infotainment\.am(\.[^/]+)?|libcommonapi(-someip|-dbus)?|libvsomeip[^/]*|libias-[^/]*|libaudiomanager[^/]*|libaudioprotobufs[^/]*|libplugin[^/]*|libsmartx[^/]*|pluginias-[^/]*|lib(mgu|sphear|harman|logic7|dirac|dsp|mixer|audio|sound|asd|media|schedconfig|cinemo|tinyalsa|pulse|gst)[^/]*|plugin[^/]*)\.so([._-].*)?$/;
+    var UNIT_KW_RE = /(jack|avb|smartx|alsa|audio|sound|audiomanager|someip|vsomeip|commonapi|media|ram|oap|asd|dlt|cinemo|routing|speech|narrow|wideband|handsfree|gptp)/;
+    var BIN_AUDIO_RE = /(audio|sound|alsa|smartx|avb|mixer|dsp|media|narrow|wideband|handsfree|speech|oap|gptp|asd)/i;
+    var OPT_SOUND_RE = /(audio|sound|smartx|avb|mixer|sphear|harman|logic7|dirac|eq|dsp|asd|ram|alsa|media|coding)/i;
     var CFG_EXT_RE = /\.(json|ini|conf|cfg|xml|bin|fidl|fdepl)$/;
     var DBUS_KW_RE = /(audio|avb|smartx|am|media|someip|vsomeip|bmw|harman|ias|oap|asd|sound)/;
+    var BASE_OS_MAP_RE = /\/(libc-|libc\.so|libm-|libm\.so|libpthread|libdl\.|librt\.|libgcc_s|libstdc\+\+|ld-linux|libz\.|libsystemd|libcrypto|libssl|libglib|libdbus|libpcre|liblzma|libcap\.|libuuid)/;
 
     var scanRoots = [
         { root: '/usr/lib', mode: 'lib-top' },
         { root: '/usr/lib64', mode: 'lib-top' },
         { root: '/lib', mode: 'lib-top' },
+        { root: '/usr/bin', mode: 'bin-audio' },
+        { root: '/usr/sbin', mode: 'bin-audio' },
         { root: '/usr/lib/alsa-lib', mode: 'lib' },
         { root: '/usr/lib/audiomanager', mode: 'lib' },
         { root: '/usr/lib/avb', mode: 'lib' },
         { root: '/usr/lib/ias', mode: 'lib' },
         { root: '/usr/lib/commonapi', mode: 'lib' },
         { root: '/usr/lib/cinemo', mode: 'lib' },
-        { root: '/opt/audio', mode: 'opt-audio' },
-        { root: '/usr/lib/smartx', mode: 'opt-audio' },
+        { root: '/usr/lib/gstreamer-1.0', mode: 'lib' },
+        { root: '/opt/audio', mode: 'opt-audio-all' },
+        { root: '/usr/lib/smartx', mode: 'opt-audio-all' },
+        { root: '/opt/bmw', mode: 'sound-opt' },
+        { root: '/opt/harman', mode: 'sound-opt' },
+        { root: '/opt/harman-becker', mode: 'sound-opt' },
+        { root: '/opt/intel', mode: 'sound-opt' },
+        { root: '/opt/mediaservice', mode: 'sound-opt' },
+        { root: '/opt/oap', mode: 'sound-opt' },
         { root: '/usr/share/commonapi', mode: 'fidl' },
         { root: '/usr/share/avb', mode: 'fidl' },
         { root: '/usr/share/ias', mode: 'fidl' },
@@ -354,6 +375,19 @@ function collectSystemBinaryFiles(opts) {
         { root: '/etc/cinemo', mode: 'cfg' },
         { root: '/etc/mediaconfig', mode: 'cfg' },
         { root: '/etc/dlt', mode: 'cfg' },
+        { root: '/etc/audio', mode: 'cfg' },
+        { root: '/etc/sound', mode: 'cfg' },
+        { root: '/etc/harman', mode: 'cfg' },
+        { root: '/etc/bmw', mode: 'cfg' },
+        { root: '/etc/oap', mode: 'cfg' },
+        { root: '/usr/share/audio', mode: 'cfg' },
+        { root: '/usr/share/sound', mode: 'cfg' },
+        { root: '/usr/share/harman', mode: 'cfg' },
+        { root: '/usr/share/bmw', mode: 'cfg' },
+        { root: '/usr/share/media', mode: 'cfg' },
+        { root: '/var/opt/audiomanager', mode: 'cfg' },
+        { root: '/var/opt/audio', mode: 'cfg' },
+        { root: '/var/data/audio', mode: 'cfg' },
         { root: '/etc/dbus-1/system.d', mode: 'dbus' },
         { root: '/usr/share/dbus-1/system.d', mode: 'dbus' }
     ];
@@ -383,7 +417,7 @@ function collectSystemBinaryFiles(opts) {
             scanCount++;
             var lower = name.toLowerCase();
             if (lst.isSymbolicLink && lst.isSymbolicLink()) {
-                if ((((mode === 'lib-top' || mode === 'lib') && LIB_RE.test(lower)) || (mode === 'opt-audio' && /\.so([._-].*)?$/.test(lower))) && !seenSymlinks[childPath]) {
+                if ((((mode === 'lib-top' || mode === 'lib') && LIB_RE.test(lower)) || ((mode === 'opt-audio' || mode === 'opt-audio-all' || mode === 'sound-opt') && /\.so([._-].*)?$/.test(lower))) && !seenSymlinks[childPath]) {
                     var target = '';
                     try {
                         if (typeof fsMod.readlinkSync === 'function') target = String(fsMod.readlinkSync(fullChild) || '');
@@ -394,7 +428,7 @@ function collectSystemBinaryFiles(opts) {
                 continue;
             }
             if (lst.isDirectory && lst.isDirectory()) {
-                if (mode !== 'lib-top') scanDir(root, childRel, depth + 1, mode);
+                if (mode !== 'lib-top' && mode !== 'bin-audio') scanDir(root, childRel, depth + 1, mode);
                 continue;
             }
             if (!lst.isFile || !lst.isFile()) continue;
@@ -404,6 +438,12 @@ function collectSystemBinaryFiles(opts) {
                 match = /\.(fidl|fdepl)$/.test(lower);
             } else if (mode === 'unit') {
                 match = (/\.(service|socket|target|conf)$/.test(lower) || root === '/etc/init.d') && UNIT_KW_RE.test(lowerRel);
+            } else if (mode === 'opt-audio-all') {
+                match = true;
+            } else if (mode === 'sound-opt') {
+                match = OPT_SOUND_RE.test(childPath);
+            } else if (mode === 'bin-audio') {
+                match = BIN_AUDIO_RE.test(name);
             } else if (mode === 'opt-audio') {
                 match = /\.so([._-].*)?$/.test(lower) || CFG_EXT_RE.test(lower);
             } else if (mode === 'sysconfig') {
@@ -441,8 +481,46 @@ function collectSystemBinaryFiles(opts) {
         scanDir(scanRoots[sr].root, '', 0, scanRoots[sr].mode);
     }
 
+    // Helper for adding discovered mapped files from /proc/<pid>/maps (deduped, capped).
+    function addMappedFile(origMappedPath) {
+        if (!origMappedPath || origMappedPath.charAt(0) !== '/') return;
+        if (origMappedPath.indexOf('..') !== -1) return;
+        if (origMappedPath.indexOf('/dev/') === 0 || origMappedPath.indexOf('memfd:') === 0) return;
+        if (origMappedPath.indexOf('/proc/') === 0 || origMappedPath.indexOf('/sys/') === 0) return;
+        if (BASE_OS_MAP_RE.test(origMappedPath)) return;
+        var isInteresting = (/\.so([._-].*)?$/.test(origMappedPath) ||
+            origMappedPath.indexOf('/opt/') === 0 ||
+            origMappedPath.indexOf('/usr/share/') === 0 ||
+            origMappedPath.indexOf('/etc/') === 0);
+        if (!isInteresting || discovered[origMappedPath]) return;
+        var fullMapped = pHelper(origMappedPath);
+        var mst;
+        try { mst = fsMod.statSync(fullMapped); } catch (me) { return; }
+        if (!mst || !mst.isFile || !mst.isFile()) return;
+        discovered[origMappedPath] = true;
+        var mSize = typeof mst.size === 'number' ? mst.size : 0;
+        var mArchive = origMappedPath.replace(/^\/+/, '');
+        if (mSize > MAX_SYSTEM_FILE_BYTES || totalBytes + mSize > MAX_SYSTEM_TOTAL_BYTES || files.length >= MAX_SYSTEM_FILES) {
+            skipped.push({ id: 'system/' + mArchive, origPath: origMappedPath, size: mSize, reason: 'maps_limit' });
+            return;
+        }
+        files.push({
+            id: 'system/' + mArchive,
+            tag: 'system',
+            name: path.basename(origMappedPath),
+            origPath: origMappedPath,
+            archivePath: mArchive,
+            fullPath: fullMapped,
+            size: mSize,
+            mtimeSec: mst.mtime ? Math.floor(mst.mtime.getTime() / 1000) : 0
+        });
+        totalBytes += mSize;
+    }
+
     // Read-only snapshots of relevant audio/SOME-IP processes expose exact loaded .so versions
     // and cmdline flags. Match Linux 15-char truncated comm names. Deliberately exclude environ and fd.
+    // Also auto-harvest every non-base-OS mapped file from /proc/<pid>/maps so vendor plugins
+    // like mgu.mixer / sphearicol are guaranteed to be captured regardless of install path.
     var procRoot = pHelper('/proc');
     var procNames = [];
     try { procNames = fsMod.readdirSync(procRoot); } catch (procReadError) { procNames = []; }
@@ -455,7 +533,7 @@ function collectSystemBinaryFiles(opts) {
         var commPath = pHelper(procBase + '/comm');
         var commText = '';
         try { commText = String(fsMod.readFileSync(commPath, 'utf8') || '').trim(); } catch (commError) { continue; }
-        if (!/(AudioManager|AVBSourceSinkCo|avb_streamhandl|AlsaRoutingAdap|vsomeipd|routingmanager|mediaengine|mediaddpserver|mediaapp|jackd|asd20d-engine|dlt-daemon)/i.test(commText)) continue;
+        if (!/(AudioManager|AVBSourceSinkCo|avb_streamhandl|AlsaRoutingAdap|vsomeipd|routingmanager|mediaengine|mediaddpserver|mediaapp|jackd|asd20d-engine|dlt-daemon|narrowwideband|handsfree|oapcontroller|gptp|smartx|speech|cinemo|sound)/i.test(commText)) continue;
         var procLeaves = ['comm', 'cmdline', 'status', 'maps', 'limits', 'cgroup'];
         for (var pl = 0; pl < procLeaves.length; pl++) {
             var leaf = procLeaves[pl];
@@ -476,10 +554,49 @@ function collectSystemBinaryFiles(opts) {
                 size: procSize, mtimeSec: procStat.mtime ? Math.floor(procStat.mtime.getTime() / 1000) : 0
             });
             totalBytes += procSize;
+            if (leaf === 'maps') {
+                var mapsText = '';
+                try { mapsText = String(fsMod.readFileSync(fullProcPath, 'utf8') || ''); } catch (mapsErr) { mapsText = ''; }
+                var mapLines = mapsText.split(/\r?\n/);
+                for (var ml = 0; ml < mapLines.length; ml++) {
+                    var line = mapLines[ml];
+                    if (!line) continue;
+                    var slashIdx = line.indexOf('/');
+                    if (slashIdx < 0) continue;
+                    var mappedPath = line.slice(slashIdx).replace(/\s*\(deleted\)\s*$/, '').trim();
+                    addMappedFile(mappedPath);
+                }
+            }
         }
     }
 
-    return { files: files, skipped: skipped, symlinks: symlinks, totalBytes: totalBytes };
+    // Best-effort read-only inventory of key sound-stack directories & ALSA nodes for manifest.txt.
+    var inventory = [];
+    var invDirs = ['/opt/audio', '/usr/lib/audiomanager', '/usr/share/audiomanager', '/etc/sysconfig', '/run/smartx', '/dev/shm'];
+    for (var idxi = 0; idxi < invDirs.length; idxi++) {
+        var idir = invDirs[idxi];
+        var entries;
+        try {
+            entries = fsMod.readdirSync(pHelper(idir));
+        } catch (ie) {
+            inventory.push('[' + idir + '] (unavailable)');
+            continue;
+        }
+        entries.sort();
+        inventory.push('[' + idir + '] (' + entries.length + ' entries): ' + entries.slice(0, 128).join(', '));
+    }
+    var invFiles = ['/proc/asound/pcm', '/proc/asound/cards'];
+    for (var ifi = 0; ifi < invFiles.length; ifi++) {
+        var ipath = invFiles[ifi];
+        try {
+            var itxt = String(fsMod.readFileSync(pHelper(ipath), 'utf8') || '').trim();
+            inventory.push('[' + ipath + ']\n' + (itxt || '(empty)'));
+        } catch (ife) {
+            inventory.push('[' + ipath + '] (unavailable)');
+        }
+    }
+
+    return { files: files, skipped: skipped, symlinks: symlinks, inventory: inventory, totalBytes: totalBytes };
 }
 
 function writeOctal(buf, off, len, val) {
@@ -584,6 +701,14 @@ function buildTarGz(collection, fsMod, options) {
         for (var s = 0; s < symlinks.length; s++) {
             var sl = symlinks[s];
             manifest.push(String(sl.path || '?') + ' -> ' + String(sl.target || '?'));
+        }
+    }
+    var inventory = Array.isArray(col.inventory) ? col.inventory : [];
+    if (inventory.length) {
+        manifest.push('');
+        manifest.push('=== SOUND STACK INVENTORY ===');
+        for (var invIdx = 0; invIdx < inventory.length; invIdx++) {
+            manifest.push(String(inventory[invIdx] || ''));
         }
     }
     if (skipped.length) {

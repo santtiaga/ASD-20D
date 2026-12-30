@@ -1,6 +1,6 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// ASD 20d v0.3.6 — iDrive 7 OAP app with MGU22 (ID8) 60 fps UI for BMW
+// ASD 20d v0.4.0 — iDrive 7 OAP app with MGU22 (ID8) 60 fps UI for BMW
 // G31/G30 LCI 520d (B47D20 MHEV + ZF 8HP + SA688 Harman Kardon).
 // Strict Node 8 / ES2017 compatible.
 var clientMod = require('./client');
@@ -153,7 +153,7 @@ function createController(ctx, deps) {
 
     function activeOutputMode() {
         var m = Math.round(numSetting(settings, 'output_mode', 0));
-        return (m >= 0 && m <= 4) ? m : 0;
+        return (m >= 0 && m <= 5) ? m : 0;
     }
 
     function maxPingCh() {
@@ -215,7 +215,7 @@ function createController(ctx, deps) {
             var xmlLines = [];
             try { xmlLines = audioProbeMod.readMediaConfigSnippets(null, probePathHelper); } catch (e) {}
             var parts = [];
-            parts.push('=== ASD-20D v0.3.6 DIAGNOSTIC BUNDLE ===');
+            parts.push('=== ASD-20D v0.4.0 DIAGNOSTIC BUNDLE ===');
             parts.push('at: ' + new Date().toISOString());
             parts.push('outputMode: ' + activeOutputMode() + ' (' + (uiMgu22.OUTPUT_SHORT[activeOutputMode()] || '?') + ')');
             parts.push('engineConnected: ' + engine.connected + ' err=' + (engine.lastError || ''));
@@ -328,7 +328,7 @@ function createController(ctx, deps) {
 
     function syncRoute(wantOn) {
         var mode = activeOutputMode();
-        if (mode === 1 || mode === 3) {
+        if (mode === 1 || mode === 3 || mode === 5) {
             if (route.ownedId) {
                 route.disconnect();
             } else if (route.state === 'reused') {
@@ -542,7 +542,7 @@ function createController(ctx, deps) {
             return Promise.resolve(p).then(function () { return render(); });
         },
         cycleOutput: function () {
-            settings.set('output_mode', (activeOutputMode() + 1) % 5);
+            settings.set('output_mode', (activeOutputMode() + 1) % 6);
             route.state = 'idle';
             route.reusedSource = 0;
             route.why = '';

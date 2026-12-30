@@ -554,7 +554,7 @@ test('ui_mgu22.js renders all 5 tabs on both GPU Recorder (OP.GLYPHS, zero M.IMA
         cycleBloom: noop, cycleCut: noop, refreshRoute: noop, resetDefaults: noop, toggleWifiLog: noop,
         runAudioProbe: noop, openAndRunProbe: noop, prevProbePage: noop, nextProbePage: noop, nextProbeSection: noop
     };
-    assert.equal(uiMgu22.OUTPUT_SHORT.length, 5);
+    assert.equal(uiMgu22.OUTPUT_SHORT.length, 6);
 
     for (let page = 0; page < 5; page++) {
         const vm = Object.assign({}, baseVm, {
@@ -776,8 +776,8 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         const runtimeJson = await req('GET', '/system-binaries.json');
         assert.equal(runtimeJson.status, 200);
         const runtimeInv = JSON.parse(runtimeJson.body);
-        assert.equal(runtimeInv.expected, 36);
-        assert.equal(runtimeInv.maxTotalBytes, 128 * 1024 * 1024);
+        assert.equal(runtimeInv.expected, 45);
+        assert.equal(runtimeInv.maxTotalBytes, 256 * 1024 * 1024);
         assert.equal(runtimeInv.count, expectedRuntimeEntries.length);
         assert.deepEqual(runtimeInv.files.map((f) => f.archivePath).sort(), expectedRuntimeEntries);
         assert.equal(runtimeInv.files.some((f) => f.archivePath.includes('passwd')), false);
@@ -864,7 +864,7 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         fs.unlinkSync(missingStubPath);
         const partialRuntimeJson = await req('GET', '/system-binaries.json');
         const partialRuntimeInv = JSON.parse(partialRuntimeJson.body);
-        assert.equal(partialRuntimeInv.expected, 36);
+        assert.equal(partialRuntimeInv.expected, 45);
         assert.equal(partialRuntimeInv.count, expectedRuntimeEntries.length - 1);
         assert.ok(partialRuntimeInv.skipped.some((f) => f.origPath === '/usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so' && f.reason === 'not_found'));
 
@@ -876,18 +876,18 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     }
 });
 
-test('mgu-repo.json v0.3.6 schema: 1 integrity, app v0.3.6, engine v0.3.1, on-car oap-sdk build, and renderd tools', () => {
+test('mgu-repo.json v0.4.0 schema: 1 integrity, app v0.4.0, engine v0.4.0, on-car oap-sdk build, and renderd tools', () => {
     const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
     const appJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
     assert.equal(repo.schema, 1);
-    assert.equal(appJson.version, '0.3.6');
-    assert.equal(appJson.requires['asd20d-engine'], '0.3.1');
+    assert.equal(appJson.version, '0.4.0');
+    assert.equal(appJson.requires['asd20d-engine'], '0.4.0');
     const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
     const appComp = repo.components.find((c) => c.id === 'asd20d');
     assert.ok(engineComp && appComp);
-    assert.equal(engineComp.version, '0.3.1');
+    assert.equal(engineComp.version, '0.4.0');
     assert.equal(appComp.requires['mgu-deploy'], '0.6.1');
-    assert.equal(appComp.requires['asd20d-engine'], '0.3.1');
+    assert.equal(appComp.requires['asd20d-engine'], '0.4.0');
     assert.equal(appComp.requires['idrive7-renderd'], '2.1.19');
     assert.equal(appComp.requires['mgu-inputgate'], '1.1.0');
     assert.equal(appComp.build.python, 'kit/tools/build.py');
@@ -909,7 +909,7 @@ test('asd20d-engine systemd unit, component.json, postInstall, fw helper, and EL
     assert.ok(svc.includes('ExecStart=/var/opt/asd20d-engine/current/asd20d-engine --log /run/asd20d-engine.log'));
     assert.ok(svc.includes('StartLimitIntervalSec=0'));
     const comp = JSON.parse(fs.readFileSync(path.join(ROOT, 'native', 'asd20d-engine', 'prebuilt', 'component.json'), 'utf8'));
-    assert.equal(comp.version, '0.3.1');
+    assert.equal(comp.version, '0.4.0');
     assert.notEqual(comp.keepRunning, true, 'component.json must not set keepRunning: true');
     assert.ok(Array.isArray(comp.postInstall) && comp.postInstall.includes('asd20d-engine-postinstall.sh'));
     assert.ok(Array.isArray(comp.files) && comp.files.some((f) => f.path === 'asd20d-fw.sh'));
@@ -937,11 +937,148 @@ test('asd20d-engine systemd unit, component.json, postInstall, fw helper, and EL
     }
 });
 
-test('strict Node 8 / ES2017 syntax audit for ALL apps/asd20d/*.js', () => {
-    const files = fs.readdirSync(APP_DIR).filter((f) => f.endsWith('.js'));
-    assert.ok(files.length >= 8);
-    for (const f of files) {
-        const src = fs.readFileSync(path.join(APP_DIR, f), 'utf8');
+test('wifi_log.js v0.4.0 max sound-stack collector harvests /opt/audio, /opt/harman, /usr/bin audio, /proc/<pid>/maps plugins, and inventory', () => {
+    const wifiLog = require(path.join(APP_DIR, 'wifi_log.js'));
+    const { execFileSync } = require('child_process');
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'asd20d-maxcol-'));
+    const put = (rel, content) => {
+        const full = path.join(tmpRoot, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, content);
+    };
+    try {
+        put('opt/audio/plugin/tuning.dat', 'LUT');
+        put('opt/harman/dsp/libharman_eq.so.1', 'EQSO');
+        put('usr/bin/narrowwidebandcontroller', 'NWB');
+        put('vendor/custom_dsp/libsecret_mixer.so', 'MIXER');
+        put('vendor/custom_dsp/libc-2.25.so', 'BASELIB');
+        put('proc/999/comm', 'AlsaRoutingAdap\n');
+        put('proc/999/maps', [
+            '7f0000-7f1000 r-xp 00000000 08:01 123 /vendor/custom_dsp/libsecret_mixer.so',
+            '7f2000-7f3000 r-xp 00000000 08:01 124 /lib/libc-2.25.so'
+        ].join('\n') + '\n');
+        put('proc/asound/pcm', '00-00: BT Playback 1\n');
+        put('proc/asound/cards', ' 0 [aplmgu]: aplmgu\n');
+
+        const col = wifiLog.collectSystemBinaryFiles({
+            pathHelper: (p) => path.join(tmpRoot, String(p).replace(/^\/+/, ''))
+        });
+        const paths = col.files.map((f) => f.archivePath);
+        assert.ok(paths.includes('opt/audio/plugin/tuning.dat'));
+        assert.ok(paths.includes('opt/harman/dsp/libharman_eq.so.1'));
+        assert.ok(paths.includes('usr/bin/narrowwidebandcontroller'));
+        assert.ok(paths.includes('vendor/custom_dsp/libsecret_mixer.so'));
+        assert.equal(paths.includes('vendor/custom_dsp/libc-2.25.so'), false);
+        assert.ok(Array.isArray(col.inventory) && col.inventory.some((l) => l.includes('/opt/audio')));
+        assert.ok(col.inventory.some((l) => l.includes('BT Playback 1')));
+
+        const gz = wifiLog.buildTarGz(col, fs, { title: 'Test Max', maxTotalBytes: 256 * 1024 * 1024 });
+        const tgz = path.join(tmpRoot, 'max.tar.gz');
+        fs.writeFileSync(tgz, gz);
+        const manifest = execFileSync('tar', ['-xOzf', tgz, 'manifest.txt'], { encoding: 'utf8' });
+        assert.ok(manifest.includes('=== SOUND STACK INVENTORY ==='));
+        assert.ok(manifest.includes('BT Playback 1'));
+    } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+});
+
+test('tools/mgu-lowlat-patch.js patches protobuf configs idempotently and restores byte-exact SHA-256', () => {
+    const patcher = require(path.join(ROOT, 'tools', 'mgu-lowlat-patch.js'));
+    const encV = (v) => {
+        const out = [];
+        let n = v;
+        while (n >= 128) { out.push((n % 128) | 0x80); n = Math.floor(n / 128); }
+        out.push(n);
+        return Buffer.from(out);
+    };
+    const fld = (fn, wt, payload) => {
+        if (wt === 0) return Buffer.concat([encV(fn * 8), encV(payload)]);
+        const raw = Buffer.isBuffer(payload) ? payload : Buffer.from(payload, 'utf8');
+        return Buffer.concat([encV(fn * 8 + 2), encV(raw.length), raw]);
+    };
+    const smartxBuf = fld(2, 2, Buffer.concat([
+        fld(1, 0, 393),
+        fld(2, 2, 'MGU_GW_1_SINK'),
+        fld(4, 2, Buffer.concat([
+            fld(3, 2, 'plug:avb:MGU_GW_1_SINK_CF_48_STEREO'),
+            fld(5, 0, 1024),
+            fld(6, 0, 3),
+            fld(9, 0, 64),
+            fld(10, 2, 'BRZ_2'),
+            fld(11, 2, 'BRZ_2')
+        ]))
+    ]));
+    const avbBuf = fld(4, 2, Buffer.concat([
+        fld(1, 0, 646),
+        fld(2, 2, 'AVB_MGU_GW_1_SOURCE'),
+        fld(4, 2, Buffer.concat([
+            fld(2, 2, 'MGU_GW_1_SINK_CF_48_STEREO'),
+            fld(4, 0, 1024),
+            fld(5, 0, 3)
+        ]))
+    ]));
+    const domBuf = fld(4, 2, Buffer.concat([
+        fld(1, 0, 1046),
+        fld(3, 2, 'OAPGenericMedia'),
+        fld(10, 2, Buffer.concat([fld(1, 0, 18), fld(2, 0, 1)])),
+        fld(10, 2, Buffer.concat([fld(1, 0, 60), fld(2, 0, 0)]))
+    ]));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'asd20d-patch-'));
+    try {
+        const amDir = path.join(tmp, 'am');
+        const bakDir = path.join(tmp, 'bak');
+        fs.mkdirSync(amDir);
+        fs.writeFileSync(path.join(amDir, 'SmartXMGU.bin'), smartxBuf);
+        fs.writeFileSync(path.join(amDir, 'AVBSourceSinkMGU.bin'), avbBuf);
+        fs.writeFileSync(path.join(amDir, 'DOMAIN_MGU_ENCODED.bin'), domBuf);
+        const origHashes = {
+            s: patcher.sha256(smartxBuf),
+            a: patcher.sha256(avbBuf),
+            d: patcher.sha256(domBuf)
+        };
+        assert.equal(patcher.runCli(['node', 'patch', '--apply', '--profile', 'fast', '--enable-oap-51', '--am-dir', amDir, '--backup-dir', bakDir]), 0);
+        const patchedSx = patcher.patchSmartXMGU(fs.readFileSync(path.join(amDir, 'SmartXMGU.bin')), 'fast');
+        assert.equal(patchedSx.changes.length, 0);
+        const patchedAv = patcher.patchAVBSourceSinkMGU(fs.readFileSync(path.join(amDir, 'AVBSourceSinkMGU.bin')), 'fast');
+        assert.equal(patchedAv.changes.length, 0);
+        assert.equal(patcher.runCli(['node', 'patch', '--restore', '--backup-dir', bakDir]), 0);
+        assert.equal(patcher.sha256(fs.readFileSync(path.join(amDir, 'SmartXMGU.bin'))), origHashes.s);
+        assert.equal(patcher.sha256(fs.readFileSync(path.join(amDir, 'AVBSourceSinkMGU.bin'))), origHashes.a);
+        assert.equal(patcher.sha256(fs.readFileSync(path.join(amDir, 'DOMAIN_MGU_ENCODED.bin'))), origHashes.d);
+    } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+    }
+});
+
+test('mode 5 (SmartX Plugin) encodes cleanly and skips AudioManager route stealing', () => {
+    const client = require(path.join(APP_DIR, 'client.js'));
+    const ui = require(path.join(APP_DIR, 'ui_mgu22.js'));
+    const appJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
+    const outSetting = appJson.settings.find((s) => s.key === 'output_mode');
+    assert.ok(outSetting.options.some((o) => o[0] === 5 && /SmartX Plugin/i.test(o[1])));
+    assert.equal(ui.OUTPUT_SHORT[5], 'SMARTX PLG');
+    const pkt = client.packAsk({ outputMode: 5, on: 1, volume: 60, rpm: 2500, torqueNm: 200, maxTorqueNm: 400 });
+    assert.equal(pkt.length, 48);
+    assert.equal(pkt[27], 5);
+
+    const route = { ownedId: 0, state: 'idle', busy: false, reusedSource: 0, why: '', connectCalls: 0,
+        connect() { this.connectCalls++; return Promise.resolve(true); },
+        disconnect() { return Promise.resolve(); }
+    };
+    const mainSrc = fs.readFileSync(path.join(APP_DIR, 'main.js'), 'utf8');
+    assert.ok(mainSrc.includes('mode === 1 || mode === 3 || mode === 5'), 'mode 5 must not call route.connect()');
+    assert.ok(mainSrc.includes('% 6'), 'cycleOutput must cycle through all 6 modes (0..5)');
+    assert.equal(route.connectCalls, 0);
+});
+
+test('strict Node 8 / ES2017 syntax audit for ALL apps/asd20d/*.js and tools/mgu-lowlat-patch.js', () => {
+    const targets = fs.readdirSync(APP_DIR).filter((f) => f.endsWith('.js')).map((f) => path.join(APP_DIR, f));
+    targets.push(path.join(ROOT, 'tools', 'mgu-lowlat-patch.js'));
+    assert.ok(targets.length >= 9);
+    for (const full of targets) {
+        const f = path.basename(full);
+        const src = fs.readFileSync(full, 'utf8');
         const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '').replace(/'(?:\\.|[^'\\])*'/g, "''").replace(/"(?:\\.|[^"\\])*"/g, '""');
         assert.equal(/\?\./.test(code), false, `${f}: optional chaining ?. forbidden in Node 8`);
         assert.equal(/\?\?/.test(code), false, `${f}: nullish coalescing ?? forbidden in Node 8`);

@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-#define ASD20D_VERSION "0.3.1"
+#define ASD20D_VERSION "0.4.0"
 #define ASD20D_SOCKET_PATH "/run/asd20d/engine.sock"
 #define ASD20D_CARPLAY_MIX_SOCK "/run/mgu-equalizer-dsp/mix.sock"
 
@@ -25,6 +25,7 @@ enum AsdOutputMode {
     ASD_OUT_SMARTX_51      = 2, /* 48 kHz 8ch/6ch/2ch COMBINED_STEREO_MULTICHANNEL */
     ASD_OUT_AVB_GW5_51     = 3, /* 48 kHz 6ch MGU_GW_5_SINK_CF_48_MULTICHANNEL */
     ASD_OUT_SMARTX_NAVI    = 4, /* 24 kHz mono Nuance_Navi_physical_Source */
+    ASD_OUT_SMARTX_PLUGIN  = 5, /* Direct SmartX 4.0.23 DSP plugin mix via SHM (zero focus stealing) */
     ASD_OUT_SMARTX_STEREO  = ASD_OUT_SMARTX_51
 };
 

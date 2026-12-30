@@ -727,7 +727,299 @@ function buildTarGz(collection, fsMod, options) {
     }
 
     chunks.push(Buffer.alloc(1024, 0));
-    return zlib.gzipSync(Buffer.concat(chunks));
+    return zlib.gzipSync(Buffer.concat(chunks), { level: 1 });
+}
+
+var STREAM_CHUNK_BYTES = 65536;
+var PROC_READ_CAP_BYTES = 512 * 1024;
+
+function buildManifestText(archiveOptions, col, archivedLines, archivedCount, usedBytes, skipped) {
+    var manifest = [];
+    manifest.push(archiveOptions.title || 'ASD-20D AudioManager & Config Archive');
+    manifest.push('at: ' + new Date().toISOString());
+    manifest.push('files: ' + archivedCount + ', bytes: ' + usedBytes);
+    manifest.push('');
+    manifest.push('=== ARCHIVED ===');
+    if (archivedLines.length) {
+        for (var j = 0; j < archivedLines.length; j++) manifest.push(archivedLines[j]);
+    } else {
+        manifest.push('(none)');
+    }
+    var symlinks = Array.isArray(col.symlinks) ? col.symlinks : [];
+    if (symlinks.length) {
+        manifest.push('');
+        manifest.push('=== SYMLINKS ===');
+        for (var s = 0; s < symlinks.length; s++) {
+            var sl = symlinks[s];
+            manifest.push(String(sl.path || '?') + ' -> ' + String(sl.target || '?'));
+        }
+    }
+    var inventory = Array.isArray(col.inventory) ? col.inventory : [];
+    if (inventory.length) {
+        manifest.push('');
+        manifest.push('=== SOUND STACK INVENTORY ===');
+        for (var invIdx = 0; invIdx < inventory.length; invIdx++) {
+            manifest.push(String(inventory[invIdx] || ''));
+        }
+    }
+    if (skipped.length) {
+        manifest.push('');
+        manifest.push('=== SKIPPED ===');
+        for (var k = 0; k < skipped.length; k++) {
+            var sk = skipped[k];
+            manifest.push(String(sk.id || '?') + '\t' + String(sk.origPath || '?') + '\t' + String(sk.reason || '?'));
+        }
+    }
+    return manifest.join('\n') + '\n';
+}
+
+function streamTarGzToResponse(collection, fsMod, req, res, options) {
+    var mod = fsMod || fs;
+    var archiveOptions = options || {};
+    var maxTotalBytes = typeof archiveOptions.maxTotalBytes === 'number' ? archiveOptions.maxTotalBytes : MAX_TOTAL_BYTES;
+    var filename = archiveOptions.filename || 'archive.tar.gz';
+    var col = collection || { files: [], skipped: [], totalBytes: 0 };
+    var list = Array.isArray(col.files) ? col.files : [];
+    var skipped = Array.isArray(col.skipped) ? col.skipped.slice() : [];
+    var archivedLines = [];
+    var archivedCount = 0;
+    var usedBytes = 0;
+    var nowSec = Math.floor(Date.now() / 1000);
+    var zeroBuf = Buffer.alloc(512, 0);
+
+    var hdrs = {
+        'Content-Type': 'application/gzip',
+        'Content-Disposition': 'attachment; filename="' + filename + '"'
+    };
+    var hk;
+    for (hk in SEC_HEADERS) {
+        if (Object.prototype.hasOwnProperty.call(SEC_HEADERS, hk)) hdrs[hk] = SEC_HEADERS[hk];
+    }
+    res.writeHead(200, hdrs);
+
+    var gzip = zlib.createGzip({ level: 1, memLevel: 4 });
+    var aborted = false;
+    var resFinished = false;
+    var activeFd = -1;
+
+    function closeActiveFd() {
+        if (activeFd >= 0) {
+            var fdToClose = activeFd;
+            activeFd = -1;
+            try { mod.close(fdToClose, function () {}); } catch (ce) {}
+        }
+    }
+
+    function abortStream() {
+        if (aborted) return;
+        aborted = true;
+        closeActiveFd();
+        try {
+            if (typeof gzip.destroy === 'function') gzip.destroy();
+            else gzip.end();
+        } catch (de) {}
+    }
+
+    res.on('finish', function () { resFinished = true; });
+    res.on('close', function () { if (!resFinished) abortStream(); });
+    res.on('error', abortStream);
+    gzip.on('error', function () {
+        abortStream();
+        try { if (!resFinished) res.end(); } catch (ee) {}
+    });
+    gzip.pipe(res);
+
+    function writeChunk(buf, cb) {
+        if (aborted) return;
+        if (!buf || buf.length === 0) return cb();
+        var ok = true;
+        try {
+            ok = gzip.write(buf);
+        } catch (we) {
+            return abortStream();
+        }
+        if (ok) return cb();
+        var onDrain = function () {
+            gzip.removeListener('error', onErr);
+            cb();
+        };
+        var onErr = function () {
+            gzip.removeListener('drain', onDrain);
+        };
+        gzip.once('drain', onDrain);
+        gzip.once('error', onErr);
+    }
+
+    function writePadding(size, cb) {
+        var rem = size % 512;
+        if (rem === 0) return cb();
+        return writeChunk(zeroBuf.slice(0, 512 - rem), cb);
+    }
+
+    function writeZeroBytes(remaining, cb) {
+        if (aborted) return;
+        if (remaining <= 0) return cb();
+        var take = remaining > 512 ? 512 : remaining;
+        writeChunk(zeroBuf.slice(0, take), function () {
+            writeZeroBytes(remaining - take, cb);
+        });
+    }
+
+    function finishArchive() {
+        if (aborted) return;
+        var manifestBuf = Buffer.from(buildManifestText(archiveOptions, col, archivedLines, archivedCount, usedBytes, skipped), 'utf8');
+        var hdr = makeTarHeader('manifest.txt', manifestBuf.length, nowSec);
+        writeChunk(hdr, function () {
+            writeChunk(manifestBuf, function () {
+                writePadding(manifestBuf.length, function () {
+                    writeChunk(Buffer.alloc(1024, 0), function () {
+                        if (!aborted) {
+                            try { gzip.end(); } catch (ee) {}
+                        }
+                    });
+                });
+            });
+        });
+    }
+
+    function nextFile(idx) {
+        if (aborted) return;
+        if (idx >= list.length) return finishArchive();
+        setImmediate(function () {
+            if (aborted) return;
+            var f = list[idx];
+            var archivePath = f.archivePath || f.id;
+            var isProc = (String(f.origPath || '').indexOf('/proc/') === 0);
+            var estSize = typeof f.size === 'number' ? f.size : 0;
+
+            if (isProc || estSize === 0) {
+                mod.readFile(f.fullPath, function (rErr, data) {
+                    if (aborted) return;
+                    if (rErr || !data) {
+                        skipped.push({ id: f.id, origPath: f.origPath, size: estSize, reason: 'read_failed' });
+                        return nextFile(idx + 1);
+                    }
+                    if (data.length > PROC_READ_CAP_BYTES && isProc) {
+                        data = data.slice(0, PROC_READ_CAP_BYTES);
+                    }
+                    if (usedBytes + data.length > maxTotalBytes) {
+                        skipped.push({ id: f.id, origPath: f.origPath, size: data.length, reason: 'max_total_bytes' });
+                        return nextFile(idx + 1);
+                    }
+                    var digest = crypto.createHash('sha256').update(data).digest('hex');
+                    usedBytes += data.length;
+                    archivedCount++;
+                    archivedLines.push(f.id + '\t' + f.origPath + '\t' + data.length + ' B\tsha256=' + digest);
+                    var hdr = makeTarHeader(archivePath, data.length, f.mtimeSec || nowSec);
+                    writeChunk(hdr, function () {
+                        writeChunk(data, function () {
+                            writePadding(data.length, function () {
+                                nextFile(idx + 1);
+                            });
+                        });
+                    });
+                });
+                return;
+            }
+
+            mod.open(f.fullPath, 'r', function (oErr, fd) {
+                if (aborted) {
+                    if (!oErr && fd >= 0) { try { mod.close(fd, function () {}); } catch (ce) {} }
+                    return;
+                }
+                if (oErr || fd < 0) {
+                    skipped.push({ id: f.id, origPath: f.origPath, size: estSize, reason: 'open_failed' });
+                    return nextFile(idx + 1);
+                }
+                activeFd = fd;
+                mod.fstat(fd, function (sErr, st) {
+                    if (aborted) return closeActiveFd();
+                    if (sErr || !st || !st.isFile || !st.isFile()) {
+                        closeActiveFd();
+                        skipped.push({ id: f.id, origPath: f.origPath, size: estSize, reason: 'fstat_failed' });
+                        return nextFile(idx + 1);
+                    }
+                    var fileSize = typeof st.size === 'number' ? st.size : 0;
+                    if (usedBytes + fileSize > maxTotalBytes) {
+                        closeActiveFd();
+                        skipped.push({ id: f.id, origPath: f.origPath, size: fileSize, reason: 'max_total_bytes' });
+                        return nextFile(idx + 1);
+                    }
+                    var hash = crypto.createHash('sha256');
+                    var remaining = fileSize;
+                    var offset = 0;
+                    var hdr = makeTarHeader(archivePath, fileSize, f.mtimeSec || nowSec);
+
+                    function doneEntry() {
+                        closeActiveFd();
+                        if (aborted) return;
+                        usedBytes += fileSize;
+                        archivedCount++;
+                        archivedLines.push(f.id + '\t' + f.origPath + '\t' + fileSize + ' B\tsha256=' + hash.digest('hex'));
+                        writePadding(fileSize, function () {
+                            nextFile(idx + 1);
+                        });
+                    }
+
+                    function readNextChunk() {
+                        if (aborted) return closeActiveFd();
+                        if (remaining <= 0) return doneEntry();
+                        var toRead = remaining > STREAM_CHUNK_BYTES ? STREAM_CHUNK_BYTES : remaining;
+                        var readBuf = Buffer.allocUnsafe(toRead);
+                        mod.read(fd, readBuf, 0, toRead, offset, function (rdErr, bytesRead) {
+                            if (aborted) return closeActiveFd();
+                            if (rdErr) {
+                                return writeZeroBytes(remaining, function () {
+                                    doneEntry();
+                                });
+                            }
+                            if (bytesRead <= 0) {
+                                return writeZeroBytes(remaining, function () {
+                                    doneEntry();
+                                });
+                            }
+                            var slice = bytesRead === readBuf.length ? readBuf : readBuf.slice(0, bytesRead);
+                            hash.update(slice);
+                            offset += bytesRead;
+                            remaining -= bytesRead;
+                            writeChunk(slice, readNextChunk);
+                        });
+                    }
+
+                    writeChunk(hdr, readNextChunk);
+                });
+            });
+        });
+    }
+
+    nextFile(0);
+}
+
+function filterSmartxPluginsCollection(col) {
+    var src = col || { files: [], skipped: [], symlinks: [], inventory: [], totalBytes: 0 };
+    var list = Array.isArray(src.files) ? src.files : [];
+    var out = [];
+    var total = 0;
+    var ALLOW_RE = /^(opt\/audio\/|usr\/lib\/smartx\/|opt\/harman|etc\/sysconfig\/|etc\/systemd\/|lib\/systemd\/|usr\/lib\/systemd\/|usr\/share\/audiomanager\/|proc\/)/i;
+    var PLUGIN_RE = /(smartx|mixer|sphear|pluginias|libias-audio|harman|logic7|dirac|dsp|asd|alsa|audio_module|libplugincontrol)/i;
+    var LARGE_DAEMON_RE = /^usr\/(bin|sbin)\//;
+    for (var i = 0; i < list.length; i++) {
+        var f = list[i];
+        var ap = String(f.archivePath || '');
+        if (LARGE_DAEMON_RE.test(ap)) continue;
+        var sz = typeof f.size === 'number' ? f.size : 0;
+        if (ALLOW_RE.test(ap) || (PLUGIN_RE.test(ap) && sz <= 4 * 1024 * 1024)) {
+            out.push(f);
+            total += sz;
+        }
+    }
+    return {
+        files: out,
+        skipped: Array.isArray(src.skipped) ? src.skipped : [],
+        symlinks: Array.isArray(src.symlinks) ? src.symlinks : [],
+        inventory: Array.isArray(src.inventory) ? src.inventory : [],
+        totalBytes: total
+    };
 }
 
 function formatKb(bytes) {
@@ -805,6 +1097,7 @@ function buildHtml(data) {
         '<a class="btn primary" href="/bundle.txt?fresh=1">Download Full Bundle (asd20d-diag.txt)</a>' +
         '<a class="btn bins" href="/bins.tar.gz">Download .bin + XML Archive (asd20d-am-bins.tar.gz · ' + binFiles.length + ' files, ' + escapeHtml(formatKb(bins.totalBytes)) + ')</a>' +
         '<a class="btn runtime" href="/system-binaries.tar.gz">Download AVB + RAM Gateway Files (' + runtimeFiles.length + ' files ready)</a>' +
+        '<a class="btn runtime" href="/smartx-plugins.tar.gz">Download SmartX Plugins &amp; Configs (fast)</a>' +
         '<button class="btn copy" type="button" onclick="copyAll()">Copy All</button>' +
         '<a class="btn" href="/engine.log">Engine Log</a>' +
         '<a class="btn" href="/avb.txt">AVB Diag</a>' +
@@ -937,23 +1230,35 @@ WifiLogServer.prototype._handleRequest = function (req, res) {
     if (pathname === '/system-binaries.tar.gz') {
         try {
             var runtimeCol = collectSystemBinaryFiles({ fsMod: this.fsMod, pathHelper: this.pathHelper });
-            var runtimeGz = buildTarGz(runtimeCol, this.fsMod, {
+            return streamTarGzToResponse(runtimeCol, this.fsMod, req, res, {
                 title: 'ASD-20D AVB Runtime + RAM Gateway Files Archive',
+                filename: 'asd20d-avb-runtime-binaries.tar.gz',
                 maxTotalBytes: MAX_SYSTEM_TOTAL_BYTES
-            });
-            return sendBytes(res, 200, runtimeGz, 'application/gzip', {
-                'Content-Disposition': 'attachment; filename="asd20d-avb-runtime-binaries.tar.gz"'
             });
         } catch (runtimeError) {
             return sendText(res, 500, 'Error building AVB runtime archive: ' + String(runtimeError && runtimeError.message ? runtimeError.message : runtimeError) + '\n');
         }
     }
+    if (pathname === '/smartx-plugins.tar.gz') {
+        try {
+            var fullCol = collectSystemBinaryFiles({ fsMod: this.fsMod, pathHelper: this.pathHelper });
+            var pluginCol = filterSmartxPluginsCollection(fullCol);
+            return streamTarGzToResponse(pluginCol, this.fsMod, req, res, {
+                title: 'ASD-20D SmartX Plugins & Configs Archive',
+                filename: 'asd20d-smartx-plugins.tar.gz',
+                maxTotalBytes: MAX_SYSTEM_TOTAL_BYTES
+            });
+        } catch (pluginError) {
+            return sendText(res, 500, 'Error building SmartX plugins archive: ' + String(pluginError && pluginError.message ? pluginError.message : pluginError) + '\n');
+        }
+    }
     if (pathname === '/bins.tar.gz') {
         try {
             var col = collectConfigFiles({ fsMod: this.fsMod, pathHelper: this.pathHelper });
-            var gz = buildTarGz(col, this.fsMod);
-            return sendBytes(res, 200, gz, 'application/gzip', {
-                'Content-Disposition': 'attachment; filename="asd20d-am-bins.tar.gz"'
+            return streamTarGzToResponse(col, this.fsMod, req, res, {
+                title: 'ASD-20D AudioManager & Config Archive',
+                filename: 'asd20d-am-bins.tar.gz',
+                maxTotalBytes: MAX_TOTAL_BYTES
             });
         } catch (e) {
             return sendText(res, 500, 'Error building archive: ' + String(e && e.message ? e.message : e) + '\n');
@@ -1062,7 +1367,9 @@ module.exports = {
     WifiLogServer: WifiLogServer,
     collectConfigFiles: collectConfigFiles,
     collectSystemBinaryFiles: collectSystemBinaryFiles,
+    filterSmartxPluginsCollection: filterSmartxPluginsCollection,
     buildTarGz: buildTarGz,
+    streamTarGzToResponse: streamTarGzToResponse,
     ownAddresses: ownAddresses,
     privateAddress: privateAddress,
     DEFAULT_PORT: DEFAULT_PORT

@@ -876,11 +876,11 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     }
 });
 
-test('mgu-repo.json v0.4.0 schema: 1 integrity, app v0.4.0, engine v0.4.0, on-car oap-sdk build, and renderd tools', () => {
+test('mgu-repo.json v0.4.1 schema: 1 integrity, app v0.4.1, engine v0.4.0, on-car oap-sdk build, and renderd tools', () => {
     const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
     const appJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
     assert.equal(repo.schema, 1);
-    assert.equal(appJson.version, '0.4.0');
+    assert.equal(appJson.version, '0.4.1');
     assert.equal(appJson.requires['asd20d-engine'], '0.4.0');
     const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
     const appComp = repo.components.find((c) => c.id === 'asd20d');
@@ -1070,6 +1070,77 @@ test('mode 5 (SmartX Plugin) encodes cleanly and skips AudioManager route steali
     assert.ok(mainSrc.includes('mode === 1 || mode === 3 || mode === 5'), 'mode 5 must not call route.connect()');
     assert.ok(mainSrc.includes('% 6'), 'cycleOutput must cycle through all 6 modes (0..5)');
     assert.equal(route.connectCalls, 0);
+});
+
+test('wifi_log.js streams multi-MB /system-binaries.tar.gz and filtered /smartx-plugins.tar.gz with valid USTAR framing and exact SHA-256', async () => {
+    const wifiLog = require(path.join(APP_DIR, 'wifi_log.js'));
+    const crypto = require('crypto');
+    const { execFileSync } = require('child_process');
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'asd20d-stream-'));
+    const put = (rel, content) => {
+        const full = path.join(tmpRoot, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, content);
+    };
+    const bigDaemon = crypto.randomBytes(3 * 1024 * 1024 + 333);
+    const bigPlugin = crypto.randomBytes(3 * 1024 * 1024 + 17);
+    const tinyCfg = Buffer.from('AVBSH_PARAMS="--target Harman_MGU_B1"\n', 'utf8');
+    put('usr/bin/AudioManager', bigDaemon);
+    put('opt/audio/plugin/libmgu_mixer.so', bigPlugin);
+    put('etc/sysconfig/avbstreamhandler_someip', tinyCfg);
+    put('proc/555/comm', 'AlsaRoutingAdap\n');
+    put('proc/555/maps', '1000-2000 r-xp 00000000 08:01 1 /opt/audio/plugin/libmgu_mixer.so\n');
+
+    const srv = new wifiLog.WifiLogServer({
+        port: 0,
+        host: '127.0.0.1',
+        pathHelper: (p) => path.join(tmpRoot, String(p).replace(/^\/+/, ''))
+    });
+    const fetchRaw = (p) => new Promise((resolve, reject) => {
+        const r = http.request({ hostname: '127.0.0.1', port: srv.actualPort, method: 'GET', path: p }, (res) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, raw: Buffer.concat(chunks) }));
+        });
+        r.on('error', reject);
+        r.end();
+    });
+    try {
+        await srv.start();
+        const fullRes = await fetchRaw('/system-binaries.tar.gz');
+        assert.equal(fullRes.status, 200);
+        assert.equal(fullRes.headers['content-type'], 'application/gzip');
+        assert.equal(fullRes.headers['content-length'], undefined, 'streaming response must use chunked encoding');
+        const fullTgz = path.join(tmpRoot, 'full.tar.gz');
+        fs.writeFileSync(fullTgz, fullRes.raw);
+        const fullList = execFileSync('tar', ['-tzf', fullTgz], { encoding: 'utf8' }).trim().split('\n');
+        assert.ok(fullList.includes('usr/bin/AudioManager'));
+        assert.ok(fullList.includes('opt/audio/plugin/libmgu_mixer.so'));
+        assert.ok(fullList.includes('etc/sysconfig/avbstreamhandler_someip'));
+        assert.ok(fullList.includes('proc/555/maps.txt'));
+        assert.ok(fullList.includes('manifest.txt'));
+        const extractedDaemon = execFileSync('tar', ['-xOzf', fullTgz, 'usr/bin/AudioManager'], { maxBuffer: 16 * 1024 * 1024 });
+        const extractedPlugin = execFileSync('tar', ['-xOzf', fullTgz, 'opt/audio/plugin/libmgu_mixer.so'], { maxBuffer: 16 * 1024 * 1024 });
+        assert.deepEqual(extractedDaemon, bigDaemon);
+        assert.deepEqual(extractedPlugin, bigPlugin);
+        const manifest = execFileSync('tar', ['-xOzf', fullTgz, 'manifest.txt'], { encoding: 'utf8' });
+        assert.ok(manifest.includes('sha256=' + crypto.createHash('sha256').update(bigDaemon).digest('hex')));
+        assert.ok(manifest.includes('sha256=' + crypto.createHash('sha256').update(bigPlugin).digest('hex')));
+
+        const fastRes = await fetchRaw('/smartx-plugins.tar.gz');
+        assert.equal(fastRes.status, 200);
+        const fastTgz = path.join(tmpRoot, 'fast.tar.gz');
+        fs.writeFileSync(fastTgz, fastRes.raw);
+        const fastList = execFileSync('tar', ['-tzf', fastTgz], { encoding: 'utf8' }).trim().split('\n');
+        assert.equal(fastList.includes('usr/bin/AudioManager'), false, '/smartx-plugins.tar.gz must exclude large /usr/bin daemons');
+        assert.ok(fastList.includes('opt/audio/plugin/libmgu_mixer.so'));
+        assert.ok(fastList.includes('etc/sysconfig/avbstreamhandler_someip'));
+        assert.ok(fastList.includes('proc/555/maps.txt'));
+        assert.deepEqual(execFileSync('tar', ['-xOzf', fastTgz, 'opt/audio/plugin/libmgu_mixer.so'], { maxBuffer: 16 * 1024 * 1024 }), bigPlugin);
+    } finally {
+        await srv.stop();
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
 });
 
 test('strict Node 8 / ES2017 syntax audit for ALL apps/asd20d/*.js and tools/mgu-lowlat-patch.js', () => {

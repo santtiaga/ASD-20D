@@ -8,7 +8,7 @@
  *   2. Transparent proxy wrapper for an OEM module (e.g. "mgu.mixer" or "sphearicol")
  *      configured via /etc/asd20d-smartx-plugin.conf:
  *        wrap_type=mgu.mixer
- *        orig_plugin=/opt/audio/plugin/liborig_mgu_mixer.so
+ *        orig_plugin=/opt/audio/plugin/libAlsaRoutingAdaptersMixerPlugin.so
  *        shm_path=/dev/shm/asd20d_smartx_shm
  *        mix_sample_rate=48000
  *        max_mix_gain=0.70
@@ -32,6 +32,7 @@ extern "C" {
 #include <time.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -142,15 +143,36 @@ static uint32_t g_activeZones = 0;
 
 void openShmIfNeeded() {
     if (g_shm) return;
+    bool created = false;
     int fd = ::open(g_cfg.shmPath, O_RDWR | O_CLOEXEC);
+    if (fd < 0 && errno == ENOENT) {
+        fd = ::open(g_cfg.shmPath, O_CREAT | O_RDWR | O_CLOEXEC, 0660);
+        if (fd >= 0) {
+            created = true;
+            if (::ftruncate(fd, static_cast<off_t>(sizeof(AsdSmartxShm))) != 0) {
+                ::close(fd);
+                return;
+            }
+            (void)::fchmod(fd, 0660);
+        }
+    }
     if (fd < 0) return;
+    off_t sz = ::lseek(fd, 0, SEEK_END);
+    if (sz < static_cast<off_t>(sizeof(AsdSmartxShm))) {
+        ::close(fd);
+        return;
+    }
     void* p = ::mmap(nullptr, sizeof(AsdSmartxShm), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     ::close(fd);
     if (p == MAP_FAILED) return;
     AsdSmartxShm* s = static_cast<AsdSmartxShm*>(p);
     if (!asd_shm_is_valid(s)) {
-        ::munmap(p, sizeof(AsdSmartxShm));
-        return;
+        if (created) {
+            asd_shm_init_header(s);
+        } else {
+            ::munmap(p, sizeof(AsdSmartxShm));
+            return;
+        }
     }
     g_shm = s;
 }
@@ -219,8 +241,7 @@ public:
           mPingSubPhase(0.0),
           mPingClockS(0.0),
           mLastPingCh(0),
-          mOrigInitialized(false),
-          mCachedPtrs(kMaxChannelsPerStream, nullptr) {
+          mOrigInitialized(false) {
         asd_dsp_init(&mDsp);
         std::memset(mStreams, 0, sizeof(mStreams));
         std::memset(mWrappedType, 0, sizeof(mWrappedType));
@@ -267,9 +288,14 @@ public:
 
     IasAudio::IasAudioProcessingResult processChild() override {
         IasAudio::IasAudioProcessingResult rc = IasAudio::eIasAudioProcOK;
+        bool origDisabled = false;
         if (mOrigCore) {
             rc = mOrigCore->process();
-            if (rc != IasAudio::eIasAudioProcOK) return rc;
+            if (static_cast<int>(rc) == 2) {
+                origDisabled = true;
+            } else if (rc != IasAudio::eIasAudioProcOK) {
+                return rc;
+            }
         }
 
         /* Safety guard: NEVER touch 24 kHz BRZ_1 handsfree/speech/mic zones. */
@@ -344,17 +370,39 @@ public:
             for (size_t i = 0; i < mNumStreams; ++i) {
                 IasAudio::IasAudioStream* st = mStreams[i];
                 if (!st) continue;
-                uint32_t nCh = st->getNumberChannels();
+                IasAudio::IasSimpleAudioStream* simple = st->asNonInterleavedStream();
+                if (!simple) continue;
+                uint32_t nCh = simple->getNumberChannels();
                 if (nCh == 0 || nCh > kMaxChannelsPerStream) continue;
-                std::fill(mCachedPtrs.begin(), mCachedPtrs.end(), nullptr);
-                st->getAudioDataPointers(mCachedPtrs);
+
                 float* chBufs[kMaxChannelsPerStream];
                 uint32_t validCh = 0;
-                for (uint32_t c = 0; c < nCh && c < mCachedPtrs.size(); ++c) {
-                    chBufs[c] = mCachedPtrs[c];
-                    if (chBufs[c]) validCh++;
+                if (mStreamPtrs[i].size() == nCh) {
+                    std::fill(mStreamPtrs[i].begin(), mStreamPtrs[i].end(), nullptr);
+                    uint32_t stride = 0;
+                    uint32_t gRc = simple->getAudioDataPointers(mStreamPtrs[i], &stride);
+                    if (gRc == 0) {
+                        for (uint32_t c = 0; c < nCh; ++c) {
+                            chBufs[c] = mStreamPtrs[i][c];
+                            if (chBufs[c]) validCh++;
+                        }
+                    }
+                }
+                if (validCh == 0 && simple->mAudioBuffers.size() == nCh) {
+                    for (uint32_t c = 0; c < nCh; ++c) {
+                        chBufs[c] = simple->mAudioBuffers[c];
+                        if (chBufs[c]) validCh++;
+                    }
                 }
                 if (validCh == 0) continue;
+
+                if (origDisabled) {
+                    for (uint32_t c = 0; c < nCh; ++c) {
+                        if (chBufs[c]) {
+                            std::memset(chBufs[c], 0, mFrameLength * sizeof(float));
+                        }
+                    }
+                }
                 asd_dsp_mix_48k_planar_f32(&mDsp, chBufs, nCh, mFrameLength, pingCh,
                                            g_cfg.maxMixGain, &mPingPhase, &mPingSubPhase,
                                            &mPingClockS);
@@ -389,6 +437,16 @@ private:
             for (auto it = streams.begin(); it != streams.end() && mNumStreams < kMaxCachedStreams; ++it) {
                 if (*it) mStreams[mNumStreams++] = *it;
             }
+        }
+        /* Pre-size each per-stream pointer vector in init() so processChild() does zero heap allocs
+         * and satisfies IasSimpleAudioStream::getAudioDataPointers' exact size() == mNumberChannels check. */
+        for (size_t i = 0; i < mNumStreams; ++i) {
+            uint32_t nCh = mStreams[i]->getNumberChannels();
+            if (nCh > kMaxChannelsPerStream) nCh = 0;
+            mStreamPtrs[i].assign(nCh, nullptr);
+        }
+        for (size_t i = mNumStreams; i < kMaxCachedStreams; ++i) {
+            mStreamPtrs[i].clear();
         }
     }
 
@@ -442,7 +500,7 @@ private:
     bool mOrigInitialized;
     char mWrappedType[32];
     char mInstanceNameBuf[64];
-    std::vector<float*> mCachedPtrs;
+    std::vector<float*> mStreamPtrs[kMaxCachedStreams];
 };
 
 class AsdGenericModule final : public IasAudio::IasGenericAudioComp {

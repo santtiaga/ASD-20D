@@ -1835,6 +1835,7 @@ function buildHtml(data) {
     var engineLog = data.engineLog || '(empty)';
     var avbDiag = data.avbDiag || '(empty)';
     var ramAvbTestLog = data.ramAvbTestLog || '';
+    var smartxStatus = data.smartxStatus || '';
     var bins = data.bins || { files: [], totalBytes: 0 };
     var binFiles = Array.isArray(bins.files) ? bins.files : [];
     var runtimeBins = data.runtimeBins || { files: [], skipped: [], totalBytes: 0 };
@@ -1855,7 +1856,7 @@ function buildHtml(data) {
             '<span class="isize ' + runtimeClass + '">' + escapeHtml(runtimeStatus) + '</span></div>';
     }
     runtimeHtml += '</div>';
-    var combined = '=== ENGINE LOG ===\n' + engineLog + '\n\n=== AVB DIAG ===\n' + avbDiag + '\n\n=== RAM / AVB TEST ===\n' + ramAvbTestLog;
+    var combined = '=== SMARTX STATUS ===\n' + (smartxStatus || '(not initialized)') + '\n\n=== ENGINE LOG ===\n' + engineLog + '\n\n=== AVB DIAG ===\n' + avbDiag + '\n\n=== RAM / AVB TEST ===\n' + ramAvbTestLog;
 
     var binsHtml = '';
     if (binFiles.length) {
@@ -1901,12 +1902,15 @@ function buildHtml(data) {
         '<a class="btn runtime" href="/system-binaries.tar.gz">Download AVB + RAM Gateway Files (' + runtimeFiles.length + ' files ready)</a>' +
         '<a class="btn runtime" href="/smartx-plugins.tar.gz">Download SmartX Plugins &amp; Configs (fast)</a>' +
         '<button class="btn copy" type="button" onclick="copyAll()">Copy All</button>' +
+        '<a class="btn" href="/smartx-status.json">SmartX Status JSON</a>' +
         '<a class="btn" href="/engine.log">Engine Log</a>' +
         '<a class="btn" href="/avb.txt">AVB Diag</a>' +
         '<a class="btn" href="/probe.json">Probe JSON</a>' +
         '<a class="btn" href="/ram-avb-test.log">Download RAM/AVB Test Log (' + (ramAvbTestLog ? 'ready' : 'not run') + ')</a>' +
         '<a class="btn" href="/bins.json">Bins JSON</a>' +
         '</div>' +
+        '<h2>SmartX Plugin &amp; Low-Latency Status (/run/asd20d-smartx/status.json)</h2>' +
+        '<pre id="sxstat">' + escapeHtml(smartxStatus || '(not initialized — reboot HU_MGU after installing v0.5.0)') + '</pre>' +
         '<h2>Full MGU Bench / Chroot Sysroot Dump (streaming, OOM-safe)</h2>' +
         '<div class="row">' +
         '<a class="btn" style="background:#1e5f74" href="/dump-fs-index.txt">FS Index (mgu-fs-index.txt)</a>' +
@@ -1934,8 +1938,17 @@ function buildHtml(data) {
         '</body></html>';
 }
 
+function readDefaultSmartxStatus(fsMod, pathHelper) {
+    try {
+        var p = pathHelper('/run/asd20d-smartx/status.json');
+        if (fsMod.existsSync(p)) return String(fsMod.readFileSync(p, 'utf8') || '').trim();
+    } catch (e) {}
+    return '';
+}
+
 function WifiLogServer(opts) {
     var o = opts || {};
+    var self = this;
     this.port = typeof o.port === 'number' ? o.port : DEFAULT_PORT;
     this.bindHost = o.host || '0.0.0.0';
     this.actualPort = this.port;
@@ -1946,6 +1959,9 @@ function WifiLogServer(opts) {
     this.getProbeJson = o.getProbeJson || function () { return '{}'; };
     this.pathHelper = typeof o.pathHelper === 'function' ? o.pathHelper : function (p) { return p; };
     this.fsMod = o.fsMod || fs;
+    this.getSmartxStatus = typeof o.getSmartxStatus === 'function'
+        ? o.getSmartxStatus
+        : function () { return readDefaultSmartxStatus(self.fsMod, self.pathHelper); };
     this.resolveAddresses = o.resolveAddresses || ownAddresses;
     this.log = o.log || { info: function () {}, warn: function () {} };
     this.server = null;
@@ -1990,10 +2006,15 @@ WifiLogServer.prototype._handleRequest = function (req, res) {
             engineLog: this.getEngineLog(),
             avbDiag: this.getAvbDiag(),
             ramAvbTestLog: this.getRamAvbTestLog(),
+            smartxStatus: this.getSmartxStatus(),
             bins: bins,
             runtimeBins: runtimeBins
         });
         return sendText(res, 200, html, 'text/html; charset=utf-8');
+    }
+    if (pathname === '/smartx-status.json') {
+        var sxTxt = String(this.getSmartxStatus() || '').trim();
+        return sendText(res, 200, sxTxt || '{"armed":false,"reason":"not_initialized"}', 'application/json; charset=utf-8');
     }
     if (pathname === '/engine.log') {
         return sendText(res, 200, String(this.getEngineLog() || ''), 'text/plain; charset=utf-8');

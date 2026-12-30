@@ -1,7 +1,7 @@
 {
   "id": "asd20d-engine",
   "kind": "tool",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "title": "ASD-20D Engine",
   "description": "Low-latency pure-C 4-stem spatial engine sound synthesizer for BMW G31/G30 LCI 520d (B47D20 + SA688 HK): underseat body, distance-matched rear doors, Logic 7 rear-roof exhaust highs, and right-tweeter turbo/intake. Supports SmartX Plugin direct mix (SHM), SmartX overlay (24k mono), SmartX 5.1, AVB GW5, and CarPlay mix fallback.",
   "mguHmi": [
@@ -14,19 +14,28 @@
   },
   "files": [
     { "path": "asd20d-engine", "mode": "0755" },
+    { "path": "libasd20d_smartx_plugin.so", "mode": "0755" },
+    { "path": "asd20d-smartx-boot.js", "mode": "0755" },
+    { "path": "mgu-lowlat-patch.js", "mode": "0644" },
     { "path": "asd20d-engine-postinstall.sh", "mode": "0755" },
     { "path": "asd20d-fw.sh", "mode": "0755" },
     { "path": "SOURCE_SHA256", "mode": "0644" },
     { "path": "LICENSE", "mode": "0644" }
   ],
   "units": [
-    { "name": "asd20d-engine.service" }
+    { "name": "asd20d-engine.service" },
+    { "name": "asd20d-smartx-boot.service" }
   ],
   "enable": [
     { "unit": "asd20d-engine.service", "target": "oapcontroller.service" }
   ],
+  "dropins": [
+    { "unit": "alsaroutingadapters.service", "name": "60-asd20d.conf", "from": "alsaroutingadapters-asd20d.conf" },
+    { "unit": "avbsourcesinkcontroller.service", "name": "60-asd20d.conf", "from": "avbsourcesinkcontroller-asd20d.conf" }
+  ],
   "recmgr": [
-    "asd20d-engine"
+    "asd20d-engine",
+    "asd20d-smartx-boot"
   ],
   "restart": [
     "asd20d-engine.service"

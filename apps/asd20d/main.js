@@ -1,6 +1,6 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// ASD 20d v0.4.2 — iDrive 7 OAP app with MGU22 (ID8) 60 fps UI for BMW
+// ASD 20d v0.5.0 — iDrive 7 OAP app with MGU22 (ID8) 60 fps UI for BMW
 // G31/G30 LCI 520d (B47D20 MHEV + ZF 8HP + SA688 Harman Kardon).
 // Strict Node 8 / ES2017 compatible.
 var clientMod = require('./client');
@@ -191,6 +191,15 @@ function createController(ctx, deps) {
         catch (e) { return '{}'; }
     }
 
+    function getSmartxStatusJson() {
+        try {
+            var fsMod = require('fs');
+            var p = probePathHelper('/run/asd20d-smartx/status.json');
+            if (fsMod.existsSync(p)) return String(fsMod.readFileSync(p, 'utf8') || '').trim();
+        } catch (e) {}
+        return '';
+    }
+
     function buildBundleText(fresh) {
         var runP;
         if (fresh || !probeReport) {
@@ -214,8 +223,9 @@ function createController(ctx, deps) {
         return runP.then(function (rep) {
             var xmlLines = [];
             try { xmlLines = audioProbeMod.readMediaConfigSnippets(null, probePathHelper); } catch (e) {}
+            var sxStatus = getSmartxStatusJson();
             var parts = [];
-            parts.push('=== ASD-20D v0.4.2 DIAGNOSTIC BUNDLE ===');
+            parts.push('=== ASD-20D v0.5.0 DIAGNOSTIC BUNDLE ===');
             parts.push('at: ' + new Date().toISOString());
             parts.push('outputMode: ' + activeOutputMode() + ' (' + (uiMgu22.OUTPUT_SHORT[activeOutputMode()] || '?') + ')');
             parts.push('engineConnected: ' + engine.connected + ' err=' + (engine.lastError || ''));
@@ -223,6 +233,9 @@ function createController(ctx, deps) {
             parts.push('activeSources: ' + (route.lastActiveOther || ''));
             parts.push('soundOn: ' + soundOn + ' pingCh: ' + pingCh + '/' + maxPingCh() + ' vol: ' + numSetting(settings, 'volume', 55));
             parts.push('engineStats: ' + (lastEngine ? JSON.stringify(lastEngine) : 'null'));
+            parts.push('');
+            parts.push('=== SMARTX PLUGIN & BOOT STATUS (/run/asd20d-smartx/status.json) ===');
+            parts.push(sxStatus || '{"armed":false,"reason":"not_initialized"}');
             parts.push('');
             parts.push('=== ENGINE LOG (/run/asd20d-engine.log) ===');
             parts.push(getFullEngineLog() || '(empty)');
@@ -250,6 +263,7 @@ function createController(ctx, deps) {
         getAvbDiag: getAvbDiagText,
         getRamAvbTestLog: getRamAvbTestLogText,
         getProbeJson: getProbeJsonText,
+        getSmartxStatus: getSmartxStatusJson,
         pathHelper: probePathHelper,
         log: log
     });

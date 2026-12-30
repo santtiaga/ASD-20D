@@ -1,0 +1,734 @@
+#!/usr/bin/env node
+'use strict';
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 santtiaga (ASD-20D)
+//
+// Boot guard & tmpfs runtime provisioner for ASD-20D SmartX 4.0.23 DSP plugin
+// and synchronized low-latency SmartXMGU.bin / AVBSourceSinkMGU.bin configs.
+//
+// Runs BEFORE alsaroutingadapters.service & avbsourcesinkcontroller.service
+// (subcommand: prepare) and is confirmed by asd20d-engine.service after boot
+// (subcommand: confirm).
+//
+// Safety guarantees:
+//   - ZERO writes to read-only / (all runtime files live in /run/asd20d-smartx/).
+//   - Fail-safe default: stale .env files are removed before any checks.
+//   - Respects mgu-deploy safe mode (/var/opt/mgu-deploy/safe-mode).
+//   - 2-strike boot guard: 2 unconfirmed boots auto-disable the plugin cleanly.
+//   - Confirm detects AlsaRoutingAdapters crash/restart and immediately disarms.
+//   - Always exits 0 during prepare/confirm so systemd/recmgr never panic.
+//
+// Strictly Node 8 / ES2017 compatible (zero external dependencies).
+
+var childProcess = require('child_process');
+var fs = require('fs');
+var path = require('path');
+
+var VERSION = '0.5.0';
+
+var SHM_SIZE = 256;
+var SHM_MAGIC = 0x58534441; // "ADSX" LE
+var SHM_VERSION = 1;
+var SHM_OFF_MAGIC = 0;
+var SHM_OFF_VERSION = 4;
+var SHM_OFF_STRUCT_SIZE = 8;
+var SHM_OFF_PEDAL_PCT = 69;    // offsetof(AsdSmartxShm, ask) + offsetof(AsdAsk, pedal_pct)
+var SHM_OFF_BOOST_002BAR = 70; // offsetof(AsdSmartxShm, ask) + offsetof(AsdAsk, boost_002bar)
+var SHM_OFF_GEAR = 71;         // offsetof(AsdSmartxShm, ask) + offsetof(AsdAsk, gear)
+
+var DEFAULT_PATHS = {
+    stateFile: '/var/opt/asd20d-engine/smartx-state.json',
+    runDir: '/run/asd20d-smartx',
+    safeModeFile: '/var/opt/mgu-deploy/safe-mode',
+    safeModeLifted: '/run/mgu-deploy/safe-mode-lifted',
+    pluginSrc: '/var/opt/asd20d-engine/current/libasd20d_smartx_plugin.so',
+    oemPlugin: '/opt/audio/plugin/libAlsaRoutingAdaptersMixerPlugin.so',
+    smartxLib: '/usr/lib/libias-audio-smartx.so.4',
+    oemSmartxBin: '/usr/share/audiomanager/SmartXMGU.bin',
+    oemAvbssBin: '/usr/share/audiomanager/AVBSourceSinkMGU.bin',
+    shmPath: '/dev/shm/asd20d_smartx_shm',
+    bootIdFile: '/proc/sys/kernel/random/boot_id',
+    passwdFile: '/etc/passwd',
+    groupFile: '/etc/group',
+    procDir: '/proc'
+};
+
+var DEFAULT_STATE = {
+    enabled: true,
+    lowlatProfile: 'fast',
+    maxMixGain: 0.70,
+    unconfirmedBoots: 0,
+    lastBootId: '',
+    confirmedBootId: '',
+    disabledReason: ''
+};
+
+function resolveOpts(opts) {
+    var o = opts || {};
+    var cfg = {
+        fsMod: o.fsMod || fs,
+        stateFile: o.stateFile || DEFAULT_PATHS.stateFile,
+        runDir: o.runDir || DEFAULT_PATHS.runDir,
+        safeModeFile: o.safeModeFile || DEFAULT_PATHS.safeModeFile,
+        safeModeLifted: o.safeModeLifted || DEFAULT_PATHS.safeModeLifted,
+        pluginSrc: o.pluginSrc || DEFAULT_PATHS.pluginSrc,
+        oemPlugin: o.oemPlugin || DEFAULT_PATHS.oemPlugin,
+        smartxLib: o.smartxLib || DEFAULT_PATHS.smartxLib,
+        oemSmartxBin: o.oemSmartxBin || DEFAULT_PATHS.oemSmartxBin,
+        oemAvbssBin: o.oemAvbssBin || DEFAULT_PATHS.oemAvbssBin,
+        shmPath: o.shmPath || DEFAULT_PATHS.shmPath,
+        bootIdFile: o.bootIdFile || DEFAULT_PATHS.bootIdFile,
+        passwdFile: o.passwdFile || DEFAULT_PATHS.passwdFile,
+        groupFile: o.groupFile || DEFAULT_PATHS.groupFile,
+        procDir: o.procDir || DEFAULT_PATHS.procDir,
+        patcherMod: o.patcherMod || null,
+        systemctlShow: typeof o.systemctlShow === 'function' ? o.systemctlShow : defaultSystemctlShow,
+        chownFn: typeof o.chownFn === 'function' ? o.chownFn : null,
+        nowIso: typeof o.nowIso === 'function' ? o.nowIso : function () { return new Date().toISOString(); }
+    };
+    return cfg;
+}
+
+function loadPatcher(cfg) {
+    if (cfg && cfg.patcherMod) return cfg.patcherMod;
+    return require('./mgu-lowlat-patch.js');
+}
+
+function ensureDir(dirPath, mode, fsMod) {
+    var f = fsMod || fs;
+    if (f.existsSync(dirPath)) return;
+    var parent = path.dirname(dirPath);
+    if (parent && parent !== dirPath && !f.existsSync(parent)) {
+        ensureDir(parent, mode, f);
+    }
+    try {
+        f.mkdirSync(dirPath, mode);
+    } catch (e) {
+        if (!f.existsSync(dirPath)) throw e;
+    }
+    try {
+        f.chmodSync(dirPath, mode);
+    } catch (e2) {}
+}
+
+function writeFileAtomic(filePath, content, mode, fsMod) {
+    var f = fsMod || fs;
+    ensureDir(path.dirname(filePath), 0o755, f);
+    var tmpPath = filePath + '.tmp.' + String(process.pid);
+    f.writeFileSync(tmpPath, content);
+    try { f.chmodSync(tmpPath, mode); } catch (e) {}
+    f.renameSync(tmpPath, filePath);
+    try { f.chmodSync(filePath, mode); } catch (e2) {}
+}
+
+function mergeDefaultState(raw) {
+    var src = (raw && typeof raw === 'object') ? raw : {};
+    var profile = typeof src.lowlatProfile === 'string' ? src.lowlatProfile : DEFAULT_STATE.lowlatProfile;
+    if (profile !== 'fast' && profile !== 'ultra' && profile !== 'off') {
+        profile = DEFAULT_STATE.lowlatProfile;
+    }
+    var gain = Number(src.maxMixGain);
+    if (!isFinite(gain) || gain <= 0 || gain > 1.0) {
+        gain = DEFAULT_STATE.maxMixGain;
+    }
+    var strikes = Math.floor(Number(src.unconfirmedBoots));
+    if (!isFinite(strikes) || strikes < 0) strikes = 0;
+    return {
+        enabled: typeof src.enabled === 'boolean' ? src.enabled : DEFAULT_STATE.enabled,
+        lowlatProfile: profile,
+        maxMixGain: gain,
+        unconfirmedBoots: strikes,
+        lastBootId: typeof src.lastBootId === 'string' ? src.lastBootId : '',
+        confirmedBootId: typeof src.confirmedBootId === 'string' ? src.confirmedBootId : '',
+        disabledReason: typeof src.disabledReason === 'string' ? src.disabledReason : ''
+    };
+}
+
+function loadState(stateFile, fsMod) {
+    var f = fsMod || fs;
+    try {
+        if (!f.existsSync(stateFile)) return mergeDefaultState(null);
+        var txt = f.readFileSync(stateFile, 'utf8');
+        return mergeDefaultState(JSON.parse(txt));
+    } catch (e) {
+        return mergeDefaultState(null);
+    }
+}
+
+function saveState(stateFile, state, fsMod) {
+    var clean = mergeDefaultState(state);
+    writeFileAtomic(stateFile, JSON.stringify(clean, null, 2) + '\n', 0o644, fsMod);
+    return clean;
+}
+
+function readBootId(bootIdFile, fsMod) {
+    var f = fsMod || fs;
+    try {
+        return String(f.readFileSync(bootIdFile, 'utf8') || '').trim();
+    } catch (e) {
+        return '';
+    }
+}
+
+function loadStatus(runDir, fsMod) {
+    var f = fsMod || fs;
+    var p = path.join(runDir, 'status.json');
+    try {
+        if (!f.existsSync(p)) return null;
+        return JSON.parse(f.readFileSync(p, 'utf8'));
+    } catch (e) {
+        return null;
+    }
+}
+
+function writeStatus(runDir, statusObj, fsMod) {
+    var f = fsMod || fs;
+    ensureDir(runDir, 0o755, f);
+    writeFileAtomic(path.join(runDir, 'status.json'), JSON.stringify(statusObj, null, 2) + '\n', 0o644, f);
+    return statusObj;
+}
+
+function unlinkIfExists(p, fsMod) {
+    var f = fsMod || fs;
+    try {
+        if (f.existsSync(p)) f.unlinkSync(p);
+    } catch (e) {}
+}
+
+function disarmRuntime(runDir, fsMod) {
+    unlinkIfExists(path.join(runDir, 'alsaroutingadapters.env'), fsMod);
+    unlinkIfExists(path.join(runDir, 'avbsourcesinkcontroller.env'), fsMod);
+}
+
+function isValidX64Elf(filePath, fsMod) {
+    var f = fsMod || fs;
+    var fd = -1;
+    try {
+        var st = f.statSync(filePath);
+        if (!st || !st.isFile() || st.size < 64) return false;
+        fd = f.openSync(filePath, 'r');
+        var hdr = Buffer.alloc(20);
+        var got = f.readSync(fd, hdr, 0, 20, 0);
+        if (got < 20) return false;
+        if (hdr[0] !== 0x7f || hdr[1] !== 0x45 || hdr[2] !== 0x4c || hdr[3] !== 0x46) return false;
+        if (hdr[4] !== 2) return false; // ELFCLASS64
+        if (hdr.readUInt16LE(18) !== 0x3e) return false; // EM_X86_64
+        return true;
+    } catch (e) {
+        return false;
+    } finally {
+        if (fd >= 0) {
+            try { f.closeSync(fd); } catch (e2) {}
+        }
+    }
+}
+
+function lookupUidGid(passwdPath, groupPath, userName, groupName, fsMod) {
+    var f = fsMod || fs;
+    var uid = 65534; // nobody fallback
+    var gid = 4030;  // ent_audio fallback
+    try {
+        var pwLines = String(f.readFileSync(passwdPath, 'utf8') || '').split(/\r?\n/);
+        for (var i = 0; i < pwLines.length; i++) {
+            var parts = pwLines[i].split(':');
+            if (parts.length >= 4 && parts[0] === userName) {
+                var parsedUid = parseInt(parts[2], 10);
+                if (isFinite(parsedUid) && parsedUid >= 0) uid = parsedUid;
+                break;
+            }
+        }
+    } catch (e) {}
+    try {
+        var grLines = String(f.readFileSync(groupPath, 'utf8') || '').split(/\r?\n/);
+        for (var j = 0; j < grLines.length; j++) {
+            var gparts = grLines[j].split(':');
+            if (gparts.length >= 3 && gparts[0] === groupName) {
+                var parsedGid = parseInt(gparts[2], 10);
+                if (isFinite(parsedGid) && parsedGid >= 0) gid = parsedGid;
+                break;
+            }
+        }
+    } catch (e2) {}
+    return { uid: uid, gid: gid };
+}
+
+function makeInitialShmBuffer() {
+    var buf = Buffer.alloc(SHM_SIZE);
+    buf.writeUInt32LE(SHM_MAGIC, SHM_OFF_MAGIC);
+    buf.writeUInt32LE(SHM_VERSION, SHM_OFF_VERSION);
+    buf.writeUInt32LE(SHM_SIZE, SHM_OFF_STRUCT_SIZE);
+    buf.writeUInt8(0xff, SHM_OFF_PEDAL_PCT);
+    buf.writeUInt8(0xff, SHM_OFF_BOOST_002BAR);
+    buf.writeUInt8(0x7f, SHM_OFF_GEAR);
+    return buf;
+}
+
+function initSmartxShmFile(shmPath, uid, gid, fsMod, chownFn) {
+    var f = fsMod || fs;
+    var needInit = true;
+    try {
+        if (f.existsSync(shmPath)) {
+            var existing = f.readFileSync(shmPath);
+            if (existing.length === SHM_SIZE &&
+                existing.readUInt32LE(SHM_OFF_MAGIC) === SHM_MAGIC &&
+                existing.readUInt32LE(SHM_OFF_VERSION) === SHM_VERSION &&
+                existing.readUInt32LE(SHM_OFF_STRUCT_SIZE) === SHM_SIZE) {
+                needInit = false;
+            }
+        }
+    } catch (e) {
+        needInit = true;
+    }
+
+    ensureDir(path.dirname(shmPath), 0o755, f);
+    if (needInit) {
+        var buf = makeInitialShmBuffer();
+        f.writeFileSync(shmPath, buf);
+    }
+    try { f.chmodSync(shmPath, 0o660); } catch (e2) {}
+    try {
+        if (typeof chownFn === 'function') {
+            chownFn(shmPath, uid, gid);
+        } else if (process.getuid && process.getuid() === 0) {
+            f.chownSync(shmPath, uid, gid);
+        }
+    } catch (e3) {}
+    return { initialized: true, recreated: needInit, size: SHM_SIZE };
+}
+
+function setupIsolatedPluginDir(runDir, pluginSrc, fsMod) {
+    var f = fsMod || fs;
+    var pluginsDir = path.join(runDir, 'plugins');
+    ensureDir(pluginsDir, 0o755, f);
+    var entries = [];
+    try {
+        entries = f.readdirSync(pluginsDir);
+    } catch (e) {}
+    for (var i = 0; i < entries.length; i++) {
+        var entryPath = path.join(pluginsDir, entries[i]);
+        try { f.unlinkSync(entryPath); } catch (e2) {}
+    }
+    var linkPath = path.join(pluginsDir, 'libasd20d_smartx_plugin.so');
+    f.symlinkSync(pluginSrc, linkPath);
+    return { pluginsDir: pluginsDir, linkPath: linkPath };
+}
+
+function buildPluginConf(cfg, state) {
+    var gainNum = (typeof state.maxMixGain === 'number' && isFinite(state.maxMixGain)) ? state.maxMixGain : 0.70;
+    var confText = '';
+    try {
+        var patcher = loadPatcher(cfg);
+        if (patcher && typeof patcher.buildSmartxPluginConfig === 'function') {
+            confText = patcher.buildSmartxPluginConfig({
+                wrapType: 'mgu.mixer',
+                origPlugin: cfg.oemPlugin,
+                maxMixGain: gainNum
+            });
+            confText = confText.replace(/^shm_path=.*$/m, 'shm_path=' + cfg.shmPath);
+        }
+    } catch (e) {
+        confText = '';
+    }
+    if (!confText) {
+        confText = [
+            '# Generated by ASD-20D asd20d-smartx-boot.js',
+            'wrap_type=mgu.mixer',
+            'orig_plugin=' + cfg.oemPlugin,
+            'shm_path=' + cfg.shmPath,
+            'mix_sample_rate=48000',
+            'max_mix_gain=' + gainNum.toFixed(2),
+            ''
+        ].join('\n');
+    }
+    return confText;
+}
+
+function defaultSystemctlShow(unit) {
+    try {
+        var out = childProcess.execFileSync(
+            'systemctl',
+            ['show', '-p', 'ActiveState', '-p', 'SubState', '-p', 'NRestarts', '-p', 'MainPID', unit],
+            { encoding: 'utf8', timeout: 5000 }
+        );
+        return parseSystemctlShow(out);
+    } catch (e) {
+        return { ActiveState: 'unknown', SubState: 'unknown', NRestarts: 0, MainPID: 0, error: String(e && e.message ? e.message : e) };
+    }
+}
+
+function parseSystemctlShow(text) {
+    var info = { ActiveState: 'unknown', SubState: 'unknown', NRestarts: 0, MainPID: 0 };
+    var lines = String(text || '').split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) {
+        var line = lines[i];
+        var eq = line.indexOf('=');
+        if (eq <= 0) continue;
+        var k = line.slice(0, eq).trim();
+        var v = line.slice(eq + 1).trim();
+        if (k === 'ActiveState') info.ActiveState = v;
+        else if (k === 'SubState') info.SubState = v;
+        else if (k === 'NRestarts') info.NRestarts = parseInt(v, 10) || 0;
+        else if (k === 'MainPID') info.MainPID = parseInt(v, 10) || 0;
+    }
+    return info;
+}
+
+function isPluginMapped(pid, procDir, fsMod) {
+    var f = fsMod || fs;
+    if (!pid || pid <= 0) return false;
+    try {
+        var maps = f.readFileSync(path.join(procDir, String(pid), 'maps'), 'utf8');
+        return maps.indexOf('libasd20d_smartx_plugin.so') !== -1;
+    } catch (e) {
+        return false;
+    }
+}
+
+function prepare(opts) {
+    var cfg = resolveOpts(opts);
+    var f = cfg.fsMod;
+    var at = cfg.nowIso();
+    var bootId = readBootId(cfg.bootIdFile, f);
+
+    // Fail-safe first: clear any stale runtime env files so early exit = 100% stock BMW.
+    ensureDir(cfg.runDir, 0o755, f);
+    disarmRuntime(cfg.runDir, f);
+
+    var state = loadState(cfg.stateFile, f);
+    var status = {
+        version: VERSION,
+        at: at,
+        bootId: bootId,
+        armed: false,
+        pluginLoaded: false,
+        confirmed: false,
+        lowlatProfile: state.lowlatProfile,
+        lowlatApplied: false,
+        lowlatError: '',
+        smartxChanges: 0,
+        avbssChanges: 0,
+        shmInitialized: false,
+        shmError: '',
+        unconfirmedBoots: state.unconfirmedBoots,
+        enabled: state.enabled,
+        disabledReason: state.disabledReason,
+        reason: '',
+        paths: {
+            pluginSrc: cfg.pluginSrc,
+            pluginLink: '',
+            pluginConf: '',
+            shmPath: cfg.shmPath,
+            smartxBin: cfg.oemSmartxBin,
+            avbssBin: cfg.oemAvbssBin
+        }
+    };
+
+    // 1. Respect mgu-deploy safe mode.
+    if (f.existsSync(cfg.safeModeFile) && !f.existsSync(cfg.safeModeLifted)) {
+        status.reason = 'mgu_deploy_safe_mode';
+        return writeStatus(cfg.runDir, status, f);
+    }
+
+    // 2. Respect explicit disable or prior auto-disable.
+    if (!state.enabled) {
+        status.reason = state.disabledReason || 'disabled';
+        return writeStatus(cfg.runDir, status, f);
+    }
+
+    // 3. 2-strike boot guard.
+    var isNewBoot = !bootId || state.lastBootId !== bootId;
+    if (state.unconfirmedBoots >= 2 && isNewBoot) {
+        state.enabled = false;
+        state.disabledReason = 'boot_guard_2_strikes';
+        saveState(cfg.stateFile, state, f);
+        status.enabled = false;
+        status.disabledReason = state.disabledReason;
+        status.unconfirmedBoots = state.unconfirmedBoots;
+        status.reason = 'boot_guard_2_strikes';
+        return writeStatus(cfg.runDir, status, f);
+    }
+    if (isNewBoot || state.unconfirmedBoots === 0) {
+        state.unconfirmedBoots += 1;
+        state.lastBootId = bootId;
+        saveState(cfg.stateFile, state, f);
+        status.unconfirmedBoots = state.unconfirmedBoots;
+    }
+
+    // 4. Preflight validation before arming anything.
+    if (!isValidX64Elf(cfg.pluginSrc, f)) {
+        status.reason = 'preflight_failed:invalid_plugin_elf';
+        return writeStatus(cfg.runDir, status, f);
+    }
+    if (!f.existsSync(cfg.oemPlugin)) {
+        status.reason = 'preflight_failed:missing_oem_plugin';
+        return writeStatus(cfg.runDir, status, f);
+    }
+    if (!f.existsSync(cfg.smartxLib)) {
+        status.reason = 'preflight_failed:missing_smartx_lib';
+        return writeStatus(cfg.runDir, status, f);
+    }
+    if (!f.existsSync(cfg.oemSmartxBin)) {
+        status.reason = 'preflight_failed:missing_smartx_bin';
+        return writeStatus(cfg.runDir, status, f);
+    }
+    if (!f.existsSync(cfg.oemAvbssBin)) {
+        status.reason = 'preflight_failed:missing_avbss_bin';
+        return writeStatus(cfg.runDir, status, f);
+    }
+
+    // 5. Create isolated AUDIO_PLUGIN_DIR containing ONLY libasd20d_smartx_plugin.so.
+    var pluginDirInfo = setupIsolatedPluginDir(cfg.runDir, cfg.pluginSrc, f);
+    status.paths.pluginLink = pluginDirInfo.linkPath;
+
+    // 6. Write runtime plugin.conf.
+    var pluginConfPath = path.join(cfg.runDir, 'plugin.conf');
+    writeFileAtomic(pluginConfPath, buildPluginConf(cfg, state), 0o644, f);
+    status.paths.pluginConf = pluginConfPath;
+
+    // 7. Pre-create & initialize 256-byte SHM bridge (nobody:ent_audio 0660).
+    try {
+        var ids = lookupUidGid(cfg.passwdFile, cfg.groupFile, 'nobody', 'ent_audio', f);
+        initSmartxShmFile(cfg.shmPath, ids.uid, ids.gid, f, cfg.chownFn);
+        status.shmInitialized = true;
+    } catch (shmErr) {
+        status.shmInitialized = false;
+        status.shmError = String(shmErr && shmErr.message ? shmErr.message : shmErr);
+    }
+
+    // 8. Patch tmpfs copies of SmartXMGU.bin & AVBSourceSinkMGU.bin when lowlat enabled.
+    var smartxBinPath = cfg.oemSmartxBin;
+    var avbssBinPath = cfg.oemAvbssBin;
+    if (state.lowlatProfile === 'fast' || state.lowlatProfile === 'ultra') {
+        try {
+            var patcher = loadPatcher(cfg);
+            var sxOrig = f.readFileSync(cfg.oemSmartxBin);
+            var avOrig = f.readFileSync(cfg.oemAvbssBin);
+            var sxPatched = patcher.patchSmartXMGU(sxOrig, state.lowlatProfile);
+            var avPatched = patcher.patchAVBSourceSinkMGU(avOrig, state.lowlatProfile);
+            var tmpSx = path.join(cfg.runDir, 'SmartXMGU.bin');
+            var tmpAv = path.join(cfg.runDir, 'AVBSourceSinkMGU.bin');
+            writeFileAtomic(tmpSx, sxPatched.buffer, 0o644, f);
+            writeFileAtomic(tmpAv, avPatched.buffer, 0o644, f);
+            smartxBinPath = tmpSx;
+            avbssBinPath = tmpAv;
+            status.lowlatApplied = true;
+            status.smartxChanges = sxPatched.changes.length;
+            status.avbssChanges = avPatched.changes.length;
+        } catch (llErr) {
+            status.lowlatApplied = false;
+            status.lowlatError = String(llErr && llErr.message ? llErr.message : llErr);
+            smartxBinPath = cfg.oemSmartxBin;
+            avbssBinPath = cfg.oemAvbssBin;
+        }
+    }
+    status.paths.smartxBin = smartxBinPath;
+    status.paths.avbssBin = avbssBinPath;
+
+    // 9. Write systemd EnvironmentFile drop-ins in tmpfs.
+    var alsaEnv = [
+        'AUDIO_PLUGIN_DIR=' + pluginDirInfo.pluginsDir,
+        'ASD20D_PLUGIN_CONF=' + pluginConfPath,
+        'ASD20D_SMARTX_BIN=' + smartxBinPath,
+        ''
+    ].join('\n');
+    writeFileAtomic(path.join(cfg.runDir, 'alsaroutingadapters.env'), alsaEnv, 0o644, f);
+
+    if (status.lowlatApplied) {
+        var avbssEnv = [
+            'ASD20D_AVBSS_BIN=' + avbssBinPath,
+            ''
+        ].join('\n');
+        writeFileAtomic(path.join(cfg.runDir, 'avbsourcesinkcontroller.env'), avbssEnv, 0o644, f);
+    }
+
+    status.armed = true;
+    status.reason = 'armed';
+    return writeStatus(cfg.runDir, status, f);
+}
+
+function confirm(opts) {
+    var cfg = resolveOpts(opts);
+    var f = cfg.fsMod;
+    var bootId = readBootId(cfg.bootIdFile, f);
+    var state = loadState(cfg.stateFile, f);
+    var status = loadStatus(cfg.runDir, f) || {
+        version: VERSION,
+        at: cfg.nowIso(),
+        bootId: bootId,
+        armed: false,
+        pluginLoaded: false,
+        confirmed: false,
+        lowlatProfile: state.lowlatProfile,
+        lowlatApplied: false,
+        unconfirmedBoots: state.unconfirmedBoots,
+        enabled: state.enabled,
+        disabledReason: state.disabledReason,
+        reason: 'no_prepare_status'
+    };
+
+    var alsaEnvPath = path.join(cfg.runDir, 'alsaroutingadapters.env');
+    var wasArmed = Boolean(status.armed || f.existsSync(alsaEnvPath));
+    var alsaState = cfg.systemctlShow('alsaroutingadapters.service');
+    var avbssState = cfg.systemctlShow('avbsourcesinkcontroller.service');
+    var pluginLoaded = isPluginMapped(alsaState.MainPID, cfg.procDir, f);
+
+    status.alsaState = alsaState;
+    status.avbssState = avbssState;
+    status.pluginLoaded = pluginLoaded;
+
+    if (!wasArmed) {
+        status.confirmed = false;
+        return writeStatus(cfg.runDir, status, f);
+    }
+
+    if (alsaState.ActiveState === 'failed' || alsaState.NRestarts > 0) {
+        disarmRuntime(cfg.runDir, f);
+        state.enabled = false;
+        state.disabledReason = 'alsaroutingadapters_crash';
+        saveState(cfg.stateFile, state, f);
+        status.armed = false;
+        status.confirmed = false;
+        status.enabled = false;
+        status.disabledReason = state.disabledReason;
+        status.reason = 'alsaroutingadapters_crash';
+        return writeStatus(cfg.runDir, status, f);
+    }
+
+    if (alsaState.ActiveState === 'active' &&
+        alsaState.SubState === 'running' &&
+        alsaState.NRestarts === 0 &&
+        pluginLoaded) {
+        state.unconfirmedBoots = 0;
+        state.confirmedBootId = bootId;
+        state.disabledReason = '';
+        saveState(cfg.stateFile, state, f);
+        status.confirmed = true;
+        status.confirmedAt = cfg.nowIso();
+        status.unconfirmedBoots = 0;
+        status.disabledReason = '';
+        status.reason = 'confirmed';
+        return writeStatus(cfg.runDir, status, f);
+    }
+
+    status.confirmed = false;
+    status.reason = pluginLoaded ? 'waiting_for_active_state' : 'plugin_not_mapped';
+    return writeStatus(cfg.runDir, status, f);
+}
+
+function setEnabled(profileArg, opts) {
+    var cfg = resolveOpts(opts);
+    var state = loadState(cfg.stateFile, cfg.fsMod);
+    var prof = profileArg ? String(profileArg).trim().toLowerCase() : state.lowlatProfile;
+    if (prof !== 'fast' && prof !== 'ultra' && prof !== 'off') {
+        throw new Error('invalid lowlat profile: ' + prof + ' (expected fast|ultra|off)');
+    }
+    state.enabled = true;
+    state.lowlatProfile = prof;
+    state.unconfirmedBoots = 0;
+    state.disabledReason = '';
+    return saveState(cfg.stateFile, state, cfg.fsMod);
+}
+
+function setDisabled(reason, opts) {
+    var cfg = resolveOpts(opts);
+    var state = loadState(cfg.stateFile, cfg.fsMod);
+    state.enabled = false;
+    state.disabledReason = reason || 'manual_disable';
+    saveState(cfg.stateFile, state, cfg.fsMod);
+    disarmRuntime(cfg.runDir, cfg.fsMod);
+    var status = loadStatus(cfg.runDir, cfg.fsMod) || { version: VERSION };
+    status.armed = false;
+    status.confirmed = false;
+    status.enabled = false;
+    status.disabledReason = state.disabledReason;
+    status.reason = state.disabledReason;
+    writeStatus(cfg.runDir, status, cfg.fsMod);
+    return state;
+}
+
+function disarm(opts) {
+    var cfg = resolveOpts(opts);
+    disarmRuntime(cfg.runDir, cfg.fsMod);
+    var status = loadStatus(cfg.runDir, cfg.fsMod);
+    if (status) {
+        status.armed = false;
+        status.confirmed = false;
+        status.reason = 'manual_disarm';
+        writeStatus(cfg.runDir, status, cfg.fsMod);
+    }
+    return { disarmed: true };
+}
+
+function getStatus(opts) {
+    var cfg = resolveOpts(opts);
+    return {
+        state: loadState(cfg.stateFile, cfg.fsMod),
+        status: loadStatus(cfg.runDir, cfg.fsMod)
+    };
+}
+
+function runCli(argv) {
+    var cmd = argv[2] || 'status';
+    if (cmd === 'prepare') {
+        try {
+            var prepRes = prepare();
+            console.log(JSON.stringify(prepRes));
+        } catch (err) {
+            try { disarmRuntime(DEFAULT_PATHS.runDir, fs); } catch (e2) {}
+            console.error('asd20d-smartx-boot prepare warning: ' + String(err && err.message ? err.message : err));
+        }
+        return 0;
+    }
+    if (cmd === 'confirm') {
+        try {
+            var confRes = confirm();
+            console.log(JSON.stringify(confRes));
+        } catch (err2) {
+            console.error('asd20d-smartx-boot confirm warning: ' + String(err2 && err2.message ? err2.message : err2));
+        }
+        return 0;
+    }
+    if (cmd === 'status') {
+        console.log(JSON.stringify(getStatus(), null, 2));
+        return 0;
+    }
+    if (cmd === 'enable') {
+        console.log(JSON.stringify(setEnabled(argv[3]), null, 2));
+        return 0;
+    }
+    if (cmd === 'disable') {
+        console.log(JSON.stringify(setDisabled('manual_disable'), null, 2));
+        return 0;
+    }
+    if (cmd === 'disarm') {
+        console.log(JSON.stringify(disarm(), null, 2));
+        return 0;
+    }
+    console.error('Usage: asd20d-smartx-boot.js <prepare|confirm|status|enable [fast|ultra|off]|disable|disarm>');
+    return 1;
+}
+
+if (require.main === module) {
+    process.exit(runCli(process.argv));
+}
+
+module.exports = {
+    VERSION: VERSION,
+    SHM_SIZE: SHM_SIZE,
+    SHM_MAGIC: SHM_MAGIC,
+    SHM_VERSION: SHM_VERSION,
+    DEFAULT_PATHS: DEFAULT_PATHS,
+    DEFAULT_STATE: DEFAULT_STATE,
+    isValidX64Elf: isValidX64Elf,
+    lookupUidGid: lookupUidGid,
+    initSmartxShmFile: initSmartxShmFile,
+    disarmRuntime: disarmRuntime,
+    parseSystemctlShow: parseSystemctlShow,
+    prepare: prepare,
+    confirm: confirm,
+    setEnabled: setEnabled,
+    setDisabled: setDisabled,
+    disarm: disarm,
+    getStatus: getStatus,
+    runCli: runCli
+};

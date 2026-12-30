@@ -5,6 +5,9 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+echo "=== 0. Build native libasd20d_smartx_plugin.so ==="
+sh native/asd20d-smartx-plugin/build.sh
+
 echo "=== 1. Build native asd20d-engine ==="
 sh native/asd20d-engine/build.sh
 

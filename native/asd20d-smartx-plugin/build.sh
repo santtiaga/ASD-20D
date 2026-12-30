@@ -50,12 +50,23 @@ IasAudioChainEnvironment::~IasAudioChainEnvironment() = default;
 void IasAudioChainEnvironment::setFrameLength(uint32_t fl) { mFrameLength = fl; }
 void IasAudioChainEnvironment::setSampleRate(uint32_t sr) { mSampleRate = sr; }
 
-IasAudioProcessingResult IasAudioStream::getAudioDataPointers(std::vector<float*>& out) {
-    auto* stored = *reinterpret_cast<std::vector<float*>**>(reinterpret_cast<char*>(this) + 0x68);
-    if (!stored) return eIasAudioProcError;
-    size_t n = stored->size() < out.size() ? stored->size() : out.size();
-    for (size_t i = 0; i < n; ++i) out[i] = (*stored)[i];
-    return eIasAudioProcOK;
+uint32_t IasSimpleAudioStream::getAudioDataPointers(std::vector<float*>& out, uint32_t* stride) const {
+    if (out.size() != mNumberChannels) return 1u;
+    if (stride) *stride = mSampleLayout == 1u ? mNumberChannels : 1u;
+    if (mAudioBuffers.size() < mNumberChannels) return 1u;
+    for (uint32_t i = 0; i < mNumberChannels; ++i) out[i] = mAudioBuffers[i];
+    return 0u;
+}
+
+IasSimpleAudioStream* IasAudioStream::asNonInterleavedStream() {
+    return *reinterpret_cast<IasSimpleAudioStream* const*>(reinterpret_cast<const char*>(this) + 0xa8);
+}
+
+void IasAudioStream::getAudioDataPointers(std::vector<float*>& out) {
+    IasSimpleAudioStream* simple = asNonInterleavedStream();
+    if (!simple) return;
+    uint32_t stride = 0;
+    simple->getAudioDataPointers(out, &stride);
 }
 
 IasGenericAudioComp::IasGenericAudioComp(const std::string& typeName, const std::string& instanceName)
@@ -202,13 +213,16 @@ public:
     IasAudio::IasAudioProcessingResult processChild() override {
         if (!mConfig) return IasAudio::eIasAudioProcOK;
         const auto& m = mConfig->getStreamMapping();
-        std::vector<float*> ptrs(16, nullptr);
         for (const auto& kv : m) {
             IasAudio::IasAudioStream* outS = kv.first;
             if (!outS) continue;
-            uint32_t nCh = outS->getNumberChannels();
-            outS->getAudioDataPointers(ptrs);
-            for (uint32_t c = 0; c < nCh && c < ptrs.size(); ++c) {
+            IasAudio::IasSimpleAudioStream* simple = outS->asNonInterleavedStream();
+            if (!simple) continue;
+            uint32_t nCh = simple->getNumberChannels();
+            std::vector<float*> ptrs(nCh, nullptr);
+            uint32_t stride = 0;
+            if (simple->getAudioDataPointers(ptrs, &stride) != 0) continue;
+            for (uint32_t c = 0; c < nCh; ++c) {
                 if (!ptrs[c]) continue;
                 for (uint32_t i = 0; i < mFrameLength; ++i) ptrs[c][i] = 0.05f;
             }

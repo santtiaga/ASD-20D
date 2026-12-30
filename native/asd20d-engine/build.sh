@@ -115,9 +115,16 @@ elif [ -e /lib64/ld-linux-x86-64.so.2 ]; then
 fi
 
 cp systemd/asd20d-engine.service "$OUT/asd20d-engine.service"
+cp systemd/asd20d-smartx-boot.service "$OUT/asd20d-smartx-boot.service"
+cp systemd/alsaroutingadapters-asd20d.conf "$OUT/alsaroutingadapters-asd20d.conf"
+cp systemd/avbsourcesinkcontroller-asd20d.conf "$OUT/avbsourcesinkcontroller-asd20d.conf"
+cp systemd/asd20d-smartx-boot.js "$OUT/asd20d-smartx-boot.js"
 cp systemd/asd20d-engine-postinstall.sh "$OUT/asd20d-engine-postinstall.sh"
 cp systemd/asd20d-fw.sh "$OUT/asd20d-fw.sh"
-chmod 0755 "$OUT/asd20d-engine-postinstall.sh" "$OUT/asd20d-fw.sh"
+cp "$ROOT/tools/mgu-lowlat-patch.js" "$OUT/mgu-lowlat-patch.js"
+cp "$ROOT/native/asd20d-smartx-plugin/prebuilt/libasd20d_smartx_plugin.so" "$OUT/libasd20d_smartx_plugin.so"
+chmod 0755 "$OUT/asd20d-engine-postinstall.sh" "$OUT/asd20d-fw.sh" "$OUT/asd20d-smartx-boot.js" "$OUT/libasd20d_smartx_plugin.so"
+chmod 0644 "$OUT/mgu-lowlat-patch.js" "$OUT/asd20d-smartx-boot.service" "$OUT/alsaroutingadapters-asd20d.conf" "$OUT/avbsourcesinkcontroller-asd20d.conf"
 cp "$ROOT/LICENSE" "$OUT/LICENSE"
-sha256sum src/protocol.h src/smartx_shm.h src/asd20d_dsp.h src/asd20d_dsp.c src/carplay_client.h src/carplay_client.c src/service.c src/glibc217.S src/symver.h systemd/asd20d-engine.service systemd/asd20d-engine-postinstall.sh systemd/asd20d-fw.sh > "$OUT/SOURCE_SHA256"
+sha256sum src/protocol.h src/smartx_shm.h src/asd20d_dsp.h src/asd20d_dsp.c src/carplay_client.h src/carplay_client.c src/service.c src/glibc217.S src/symver.h systemd/asd20d-engine.service systemd/asd20d-smartx-boot.service systemd/alsaroutingadapters-asd20d.conf systemd/avbsourcesinkcontroller-asd20d.conf systemd/asd20d-smartx-boot.js systemd/asd20d-engine-postinstall.sh systemd/asd20d-fw.sh "$ROOT/tools/mgu-lowlat-patch.js" "$ROOT/native/asd20d-smartx-plugin/prebuilt/libasd20d_smartx_plugin.so" > "$OUT/SOURCE_SHA256"
 echo "Built $OUT/asd20d-engine ($(wc -c < "$OUT/asd20d-engine") bytes)"

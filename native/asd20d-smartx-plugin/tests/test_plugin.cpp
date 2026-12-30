@@ -56,20 +56,32 @@ struct MockConfig final : public IasAudio::IasIGenericAudioCompConfig {
 static IasAudio::IasAudioStream* makeMockStream(uint32_t numCh, uint32_t sid,
                                                 std::vector<std::vector<float>>& storage,
                                                 uint32_t frames) {
-    auto* s = static_cast<IasAudio::IasAudioStream*>(std::calloc(1, sizeof(IasAudio::IasAudioStream)));
-    *reinterpret_cast<uint32_t*>(reinterpret_cast<char*>(s) + 0x28) = numCh;
-    *reinterpret_cast<uint32_t*>(reinterpret_cast<char*>(s) + 0x2c) = sid;
     storage.assign(numCh, std::vector<float>(frames, 0.0f));
-    auto* ptrs = new std::vector<float*>(numCh, nullptr);
-    for (uint32_t c = 0; c < numCh; ++c) (*ptrs)[c] = storage[c].data();
-    *reinterpret_cast<std::vector<float*>**>(reinterpret_cast<char*>(s) + 0x68) = ptrs;
+    auto* simple = new IasAudio::IasSimpleAudioStream();
+    simple->mId = static_cast<int32_t>(sid);
+    simple->mNumberChannels = numCh;
+    simple->mType = 0u;
+    simple->mSidAvailable = false;
+    simple->mPad38 = 0u;
+    simple->mSampleLayout = 0u; /* non-interleaved */
+    simple->mFrameLength = frames;
+    simple->mAudioBuffers.resize(numCh, nullptr);
+    for (uint32_t c = 0; c < numCh; ++c) simple->mAudioBuffers[c] = storage[c].data();
+
+    auto* s = new IasAudio::IasAudioStream();
+    std::memset(s->mOpaque, 0, sizeof(s->mOpaque));
+    s->mId = static_cast<int32_t>(sid);
+    s->mNumberChannels = numCh;
+    s->mType = 0u;
+    s->mSidAvailable = false;
+    *reinterpret_cast<IasAudio::IasSimpleAudioStream**>(reinterpret_cast<char*>(s) + 0xa8) = simple;
     return s;
 }
 
 static void freeMockStream(IasAudio::IasAudioStream* s) {
-    auto* ptrs = *reinterpret_cast<std::vector<float*>**>(reinterpret_cast<char*>(s) + 0x68);
-    delete ptrs;
-    std::free(s);
+    auto* simple = *reinterpret_cast<IasAudio::IasSimpleAudioStream**>(reinterpret_cast<char*>(s) + 0xa8);
+    delete simple;
+    delete s;
 }
 
 static float rms(const std::vector<float>& v) {

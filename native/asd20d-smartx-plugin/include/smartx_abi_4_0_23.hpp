@@ -63,25 +63,63 @@ public:
     uint32_t mSampleRate;
 };
 
-/* Primary ABI layout verified in libias-audio-smartx.so.4.0.23:
- *   0x00: vptr
- *   0x08..0x27: std::string mName
- *   0x28: uint32_t mNumChannels
- *   0x2c: uint32_t mSid
+/* Binary-verified layout from IasSimpleAudioStream::setProperties (0x1aa7f0)
+ * and IasSimpleAudioStream::getAudioDataPointers (0x1aa080):
+ *   0x00: vptr (8)
+ *   0x08..0x27: std::string mName (32)
+ *   0x28: int32_t mId (4)
+ *   0x2c: uint32_t mNumberChannels (4)
+ *   0x30: uint32_t mType (4)
+ *   0x34: bool mSidAvailable (1 + 3 pad)
+ *   0x38: uint32_t mPad38 (4)
+ *   0x3c: uint32_t mSampleLayout (4)
+ *   0x40..0x57: std::vector<float*> mAudioBuffers (24)
+ *   0x58: uint32_t mFrameLength (4)
+ */
+class IasSimpleAudioStream {
+public:
+    virtual ~IasSimpleAudioStream() = default;
+    uint32_t getAudioDataPointers(std::vector<float*>& audioFrame, uint32_t* stride) const;
+
+    uint32_t getNumberChannels() const { return mNumberChannels; }
+
+    std::string mName;                  /* 0x08..0x27 */
+    int32_t mId;                        /* 0x28 */
+    uint32_t mNumberChannels;           /* 0x2c */
+    uint32_t mType;                     /* 0x30 */
+    bool mSidAvailable;                 /* 0x34 */
+    uint8_t mPad35[3];                  /* 0x35..0x37 */
+    uint32_t mPad38;                    /* 0x38 */
+    uint32_t mSampleLayout;             /* 0x3c */
+    std::vector<float*> mAudioBuffers;  /* 0x40..0x57 */
+    uint32_t mFrameLength;              /* 0x58 */
+    uint8_t mSimplePad[0x100 - 0x5c];
+};
+
+/* Binary-verified layout from IasAudioStream::IasAudioStream (0x1976e0)
+ * and IasAudioStream::asNonInterleavedStream (0x197f20):
+ *   0x00: vptr (8)
+ *   0x08..0x27: std::string mName (32)
+ *   0x28: int32_t mId (4)
+ *   0x2c: uint32_t mNumberChannels (4)
+ *   0x30: uint32_t mType (4)
+ *   0x34: bool mSidAvailable (1 + 3 pad)
  */
 class IasAudioStream {
 public:
     virtual ~IasAudioStream() = default;
-    IasAudioProcessingResult getAudioDataPointers(std::vector<float*>& audioDataPointers);
+    IasSimpleAudioStream* asNonInterleavedStream();
+    void getAudioDataPointers(std::vector<float*>& audioFrame);
 
-    uint32_t getNumberChannels() const {
-        return *reinterpret_cast<const uint32_t*>(reinterpret_cast<const char*>(this) + 0x28);
-    }
-    uint32_t getSid() const {
-        return *reinterpret_cast<const uint32_t*>(reinterpret_cast<const char*>(this) + 0x2c);
-    }
+    uint32_t getNumberChannels() const { return mNumberChannels; }
+    uint32_t getSid() const { return static_cast<uint32_t>(mId); }
 
-    uint8_t mOpaque[0x100];
+    std::string mName;                  /* 0x08..0x27 */
+    int32_t mId;                        /* 0x28 */
+    uint32_t mNumberChannels;           /* 0x2c */
+    uint32_t mType;                     /* 0x30 */
+    bool mSidAvailable;                 /* 0x34 */
+    uint8_t mOpaque[0x100 - 0x35];
 };
 
 using IasStreamPointerList = std::list<IasAudioStream*>;
@@ -195,6 +233,16 @@ static_assert(offsetof(IasAudio::IasGenericAudioCompCore, mConfig) == 0x20,
               "mConfig offset mismatch");
 static_assert(sizeof(IasAudio::IasPluginLibrary) == 0x60,
               "IasPluginLibrary size mismatch for SmartX 4.0.23");
+static_assert(offsetof(IasAudio::IasAudioStream, mId) == 0x28,
+              "IasAudioStream::mId offset mismatch");
+static_assert(offsetof(IasAudio::IasAudioStream, mNumberChannels) == 0x2c,
+              "IasAudioStream::mNumberChannels offset mismatch");
+static_assert(offsetof(IasAudio::IasSimpleAudioStream, mNumberChannels) == 0x2c,
+              "IasSimpleAudioStream::mNumberChannels offset mismatch");
+static_assert(offsetof(IasAudio::IasSimpleAudioStream, mAudioBuffers) == 0x40,
+              "IasSimpleAudioStream::mAudioBuffers offset mismatch");
+static_assert(offsetof(IasAudio::IasSimpleAudioStream, mFrameLength) == 0x58,
+              "IasSimpleAudioStream::mFrameLength offset mismatch");
 #pragma GCC diagnostic pop
 
 #endif /* ASD20D_SMARTX_ABI_4_0_23_HPP */

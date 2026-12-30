@@ -654,7 +654,11 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         ['etc/systemd/system/avb-streamhandler.service', '[Unit]\nDescription=AVB StreamHandler\n'],
         ['etc/systemd/system/avb-streamhandler.service.d/override.conf', '[Service]\nEnvironment=TEST=1\n'],
         ['etc/vsomeip/vsomeip.json', '{"unicast":"127.0.0.1"}\n'],
-        ['etc/dbus-1/system.d/audiomanager.conf', '<busconfig/>\n']
+        ['etc/dbus-1/system.d/audiomanager.conf', '<busconfig/>\n'],
+        ['opt/audio/plugin/libmgu_mixer.so', Buffer.from('mgu.mixer')],
+        ['etc/sysconfig/avb', 'AVB_IFNAME=socnet0\nAVB_PCIBUS=0000:02:00.0\n'],
+        ['etc/sysconfig/avbstreamhandler_someip', 'AVBSH_PARAMS="--target Harman_MGU_B1 -p MGU_ICAM"\n'],
+        ['etc/dbus-1/commonapi4dbus.ini', '[segments]\n']
     ];
     // Over 600 decoy files sorting before libcom.intel.* / libCommonAPI* / libvsomeip* / pluginias-*
     for (let di = 0; di <= 610; di++) {
@@ -663,7 +667,9 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     for (const fixture of ramGatewayFixtures) wr(fixture[0], fixture[1]);
     for (const fixture of runtimeFixtures) wr(fixture[0], fixture[1]);
     for (const fixture of extraDiscoveredFixtures) wr(fixture[0], fixture[1]);
+    wr('etc/sysconfig/unrelated_daemon', 'IGNORE=1\n');
     fs.symlinkSync('libCommonAPI.so.3.1.12', path.join(tmpRoot, 'usr/lib/libCommonAPI.so'));
+    fs.symlinkSync('libmgu_mixer.so', path.join(tmpRoot, 'opt/audio/plugin/libmgu_mixer.so.1'));
     wr('etc/passwd', 'root:x:0:0:root:/root:/bin/sh\n');
     wr('proc/4242/comm', 'avb_streamhandl\n');
     wr('proc/4242/cmdline', '/usr/bin/avb_streamhandler_app_someip\0--target\0Harman_MGU_B1\0');
@@ -770,14 +776,16 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         const runtimeJson = await req('GET', '/system-binaries.json');
         assert.equal(runtimeJson.status, 200);
         const runtimeInv = JSON.parse(runtimeJson.body);
-        assert.equal(runtimeInv.expected, 32);
+        assert.equal(runtimeInv.expected, 36);
         assert.equal(runtimeInv.maxTotalBytes, 128 * 1024 * 1024);
         assert.equal(runtimeInv.count, expectedRuntimeEntries.length);
         assert.deepEqual(runtimeInv.files.map((f) => f.archivePath).sort(), expectedRuntimeEntries);
         assert.equal(runtimeInv.files.some((f) => f.archivePath.includes('passwd')), false);
         assert.equal(runtimeInv.files.some((f) => f.archivePath.includes('libaaa_')), false);
         assert.equal(runtimeInv.files.some((f) => f.archivePath === 'usr/lib/libCommonAPI.so'), false);
+        assert.equal(runtimeInv.files.some((f) => f.archivePath === 'opt/audio/plugin/libmgu_mixer.so.1'), false);
         assert.ok(runtimeInv.symlinks.some((s) => s.path === '/usr/lib/libCommonAPI.so' && s.target === 'libCommonAPI.so.3.1.12'));
+        assert.ok(runtimeInv.symlinks.some((s) => s.path === '/opt/audio/plugin/libmgu_mixer.so.1' && s.target === 'libmgu_mixer.so'));
 
         const oneBin = await req('GET', '/bin/audiomanager/SmartXMGU.bin');
         assert.equal(oneBin.status, 200);
@@ -828,6 +836,10 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         assert.ok(runtimeEntries.includes('etc/vsomeip/vsomeip.json'));
         assert.ok(runtimeEntries.includes('etc/systemd/system/avb-streamhandler.service.d/override.conf'));
         assert.ok(runtimeEntries.includes('etc/dbus-1/system.d/audiomanager.conf'));
+        assert.ok(runtimeEntries.includes('opt/audio/plugin/libmgu_mixer.so'));
+        assert.ok(runtimeEntries.includes('etc/sysconfig/avbstreamhandler_someip'));
+        assert.equal(runtimeEntries.includes('etc/sysconfig/unrelated_daemon'), false);
+        assert.equal(runtimeEntries.includes('opt/audio/plugin/libmgu_mixer.so.1'), false);
         assert.ok(runtimeEntries.includes('proc/4242/maps.txt'));
         assert.ok(runtimeEntries.includes('proc/4243/comm.txt'));
         assert.ok(runtimeEntries.includes('proc/4244/comm.txt'));
@@ -837,6 +849,7 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         assert.match(runtimeManifest, /sha256=[a-f0-9]{64}/);
         assert.ok(runtimeManifest.includes('=== SYMLINKS ==='));
         assert.ok(runtimeManifest.includes('/usr/lib/libCommonAPI.so -> libCommonAPI.so.3.1.12'));
+        assert.ok(runtimeManifest.includes('/opt/audio/plugin/libmgu_mixer.so.1 -> libmgu_mixer.so'));
         assert.deepEqual(runtimeEntries, expectedRuntimeEntries.concat(['manifest.txt']).sort());
         const audioManagerBytes = execFileSync('tar', ['-xOf', tmpArchive, 'usr/bin/AudioManager']);
         assert.deepEqual(audioManagerBytes, runtimeFixtures[0][1]);
@@ -851,7 +864,7 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
         fs.unlinkSync(missingStubPath);
         const partialRuntimeJson = await req('GET', '/system-binaries.json');
         const partialRuntimeInv = JSON.parse(partialRuntimeJson.body);
-        assert.equal(partialRuntimeInv.expected, 32);
+        assert.equal(partialRuntimeInv.expected, 36);
         assert.equal(partialRuntimeInv.count, expectedRuntimeEntries.length - 1);
         assert.ok(partialRuntimeInv.skipped.some((f) => f.origPath === '/usr/lib/libcom.intel.ias.media_transport.avb_control.stub.someip.so' && f.reason === 'not_found'));
 
@@ -863,11 +876,11 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     }
 });
 
-test('mgu-repo.json v0.3.5 schema: 1 integrity, app v0.3.5, engine v0.3.1, on-car oap-sdk build, and renderd tools', () => {
+test('mgu-repo.json v0.3.6 schema: 1 integrity, app v0.3.6, engine v0.3.1, on-car oap-sdk build, and renderd tools', () => {
     const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
     const appJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
     assert.equal(repo.schema, 1);
-    assert.equal(appJson.version, '0.3.5');
+    assert.equal(appJson.version, '0.3.6');
     assert.equal(appJson.requires['asd20d-engine'], '0.3.1');
     const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
     const appComp = repo.components.find((c) => c.id === 'asd20d');

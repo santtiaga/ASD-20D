@@ -20,7 +20,7 @@ var MAX_TOTAL_BYTES = 16 * 1024 * 1024;
 var MAX_SYSTEM_FILE_BYTES = 16 * 1024 * 1024;
 var MAX_SYSTEM_TOTAL_BYTES = 128 * 1024 * 1024;
 var MAX_FILES = 128;
-var MAX_SYSTEM_FILES = 512;
+var MAX_SYSTEM_FILES = 640;
 var MAX_SCAN_PER_ROOT = 16384;
 var SAFE_NAME_RE = /^[A-Za-z0-9_.-]{1,120}$/;
 
@@ -64,7 +64,11 @@ var SYSTEM_BINARIES = [
     { path: '/etc/dlt.conf', archivePath: 'etc/dlt.conf' },
     { path: '/etc/commonapi.ini', archivePath: 'etc/commonapi.ini' },
     { path: '/etc/commonapi-someip.ini', archivePath: 'etc/commonapi-someip.ini' },
-    { path: '/etc/vsomeip.json', archivePath: 'etc/vsomeip.json' }
+    { path: '/etc/vsomeip.json', archivePath: 'etc/vsomeip.json' },
+    { path: '/etc/sysconfig/avb', archivePath: 'etc/sysconfig/avb' },
+    { path: '/etc/sysconfig/avbstreamhandler_someip', archivePath: 'etc/sysconfig/avbstreamhandler_someip' },
+    { path: '/etc/sysconfig/avbstreamhandler', archivePath: 'etc/sysconfig/avbstreamhandler' },
+    { path: '/etc/dbus-1/commonapi4dbus.ini', archivePath: 'etc/dbus-1/commonapi4dbus.ini' }
 ];
 
 var SEC_HEADERS = {
@@ -323,6 +327,8 @@ function collectSystemBinaryFiles(opts) {
         { root: '/usr/lib/ias', mode: 'lib' },
         { root: '/usr/lib/commonapi', mode: 'lib' },
         { root: '/usr/lib/cinemo', mode: 'lib' },
+        { root: '/opt/audio', mode: 'opt-audio' },
+        { root: '/usr/lib/smartx', mode: 'opt-audio' },
         { root: '/usr/share/commonapi', mode: 'fidl' },
         { root: '/usr/share/avb', mode: 'fidl' },
         { root: '/usr/share/ias', mode: 'fidl' },
@@ -335,6 +341,7 @@ function collectSystemBinaryFiles(opts) {
         { root: '/etc/systemd/system', mode: 'unit' },
         { root: '/run/systemd/system', mode: 'unit' },
         { root: '/etc/init.d', mode: 'unit' },
+        { root: '/etc/sysconfig', mode: 'sysconfig' },
         { root: '/etc/vsomeip', mode: 'cfg' },
         { root: '/usr/share/vsomeip', mode: 'cfg' },
         { root: '/var/opt/vsomeip', mode: 'cfg' },
@@ -376,7 +383,7 @@ function collectSystemBinaryFiles(opts) {
             scanCount++;
             var lower = name.toLowerCase();
             if (lst.isSymbolicLink && lst.isSymbolicLink()) {
-                if ((mode === 'lib-top' || mode === 'lib') && LIB_RE.test(lower) && !seenSymlinks[childPath]) {
+                if ((((mode === 'lib-top' || mode === 'lib') && LIB_RE.test(lower)) || (mode === 'opt-audio' && /\.so([._-].*)?$/.test(lower))) && !seenSymlinks[childPath]) {
                     var target = '';
                     try {
                         if (typeof fsMod.readlinkSync === 'function') target = String(fsMod.readlinkSync(fullChild) || '');
@@ -397,6 +404,10 @@ function collectSystemBinaryFiles(opts) {
                 match = /\.(fidl|fdepl)$/.test(lower);
             } else if (mode === 'unit') {
                 match = (/\.(service|socket|target|conf)$/.test(lower) || root === '/etc/init.d') && UNIT_KW_RE.test(lowerRel);
+            } else if (mode === 'opt-audio') {
+                match = /\.so([._-].*)?$/.test(lower) || CFG_EXT_RE.test(lower);
+            } else if (mode === 'sysconfig') {
+                match = UNIT_KW_RE.test(lowerRel) && !/\.(bak|orig|tmp|swp)$/.test(lower);
             } else if (mode === 'cfg') {
                 match = CFG_EXT_RE.test(lower);
             } else if (mode === 'dbus') {

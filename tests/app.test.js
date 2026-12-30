@@ -876,11 +876,11 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     }
 });
 
-test('mgu-repo.json v0.4.1 schema: 1 integrity, app v0.4.1, engine v0.4.0, on-car oap-sdk build, and renderd tools', () => {
+test('mgu-repo.json v0.4.2 schema: 1 integrity, app v0.4.2, engine v0.4.0, on-car oap-sdk build, and renderd tools', () => {
     const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
     const appJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
     assert.equal(repo.schema, 1);
-    assert.equal(appJson.version, '0.4.1');
+    assert.equal(appJson.version, '0.4.2');
     assert.equal(appJson.requires['asd20d-engine'], '0.4.0');
     const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
     const appComp = repo.components.find((c) => c.id === 'asd20d');
@@ -1137,6 +1137,167 @@ test('wifi_log.js streams multi-MB /system-binaries.tar.gz and filtered /smartx-
         assert.ok(fastList.includes('etc/sysconfig/avbstreamhandler_someip'));
         assert.ok(fastList.includes('proc/555/maps.txt'));
         assert.deepEqual(execFileSync('tar', ['-xOzf', fastTgz, 'opt/audio/plugin/libmgu_mixer.so'], { maxBuffer: 16 * 1024 * 1024 }), bigPlugin);
+    } finally {
+        await srv.stop();
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+});
+
+test('wifi_log.js v0.4.2 streams all 5 /dump-* sysroot endpoints with real symlinks, modes, PAX headers, cycle safety, exclusions, and 429 guard', async () => {
+    const { execFileSync } = require('child_process');
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'asd20d-dump-'));
+    const extractDir = path.join(tmpRoot, '_extract');
+    const put = (rel, content, mode) => {
+        const full = path.join(tmpRoot, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, content);
+        if (typeof mode === 'number') fs.chmodSync(full, mode);
+    };
+    const mklink = (rel, target) => {
+        const full = path.join(tmpRoot, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.symlinkSync(target, full);
+    };
+
+    const longSeg = 'libvery_long_segment_name_'.repeat(5) + 'end.so.1';
+    const longRel = 'usr/lib/deep/' + longSeg;
+
+    put('proc/mounts', '/dev/root / ext4 ro 0 0\n');
+    put('proc/999/secret', 'should-not-walk');
+    put('sys/kernel/notes', 'should-not-walk');
+    put('dev/shm/avb_MGU_GW_1_SINK_p_ringbuffer', Buffer.alloc(64));
+    put('run/smartx/avb_MGU_GW_1.lock', 'lock');
+
+    put('etc/sysconfig/avbstreamhandler_someip', 'AVBSH_PARAMS="--target Harman_MGU_B1"\n', 0o644);
+    put('etc/shadow', 'root:!:0:0\n', 0o640);
+    put('etc/ssl/private.key', 'SECRETKEY\n', 0o644);
+    put('lib/systemd/system/avb.service', '[Unit]\nDescription=AVB\n', 0o644);
+
+    put('opt/audio/plugin/libmgu_mixer.so', 'MIXER_SO', 0o755);
+    put('opt/audio/plugin/tuning.dat', 'TUNING_DAT', 0o644);
+    put('opt/audio/plugin/preset.bin', 'PRESET_BIN', 0o644);
+    put('opt/bmw/maps/huge.mp4', 'FAKE_MP4', 0o644);
+    put('opt/bmw/audio.cfg', 'BMW_CFG', 0o644);
+    put('usr/share/audiomanager/SmartXMGU.bin', 'SMARTX_BIN', 0o644);
+
+    put('lib/libc-2.25.so', 'LIBC_BIN', 0o755);
+    mklink('lib/libc.so.6', 'libc-2.25.so');
+    mklink('lib64', 'lib');
+    put('lib/modules/4.14/test.ko', 'KO_BIN', 0o644);
+    put('usr/lib/bad.mp4', 'VIDEO', 0o644);
+    put(longRel, 'LONG_SO', 0o755);
+    mklink('usr/lib/loop', '/usr/lib');
+    put('usr/lib/smartx/keep.mp4', 'PROTECTED_FILE', 0o644);
+
+    put('usr/bin/AlsaRoutingAdapters', '#!/bin/sh\necho ok\n', 0o755);
+    mklink('usr/bin/AlsaRoutingLink', 'AlsaRoutingAdapters');
+    mklink('bin', 'usr/bin');
+
+    const srv = new wifiLog.WifiLogServer({
+        port: 0,
+        host: '127.0.0.1',
+        pathHelper: (p) => path.join(tmpRoot, String(p).replace(/^\/+/, ''))
+    });
+    const fetchRaw = (p) => new Promise((resolve, reject) => {
+        const r = http.request({ hostname: '127.0.0.1', port: srv.actualPort, method: 'GET', path: p }, (res) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, raw: Buffer.concat(chunks) }));
+        });
+        r.on('error', reject);
+        r.end();
+    });
+    const extractTgz = (name, buf) => {
+        const tgz = path.join(tmpRoot, name + '.tar.gz');
+        const dst = path.join(extractDir, name);
+        fs.writeFileSync(tgz, buf);
+        fs.mkdirSync(dst, { recursive: true });
+        execFileSync('tar', ['-xzf', tgz, '-C', dst], { encoding: 'utf8' });
+        return { tgz, dst };
+    };
+
+    try {
+        await srv.start();
+
+        // Landing page contains all 5 dump buttons
+        const home = await fetchRaw('/');
+        assert.equal(home.status, 200);
+        const homeHtml = home.raw.toString('utf8');
+        for (const route of ['/dump-fs-index.txt', '/dump-etc-systemd.tar.gz', '/dump-opt-audio.tar.gz', '/dump-sysroot-libs.tar.gz', '/dump-usr-bin.tar.gz']) {
+            assert.ok(homeHtml.includes('href="' + route + '"'), `missing button for ${route}`);
+        }
+
+        // Concurrency guard returns 429 while a dump is active
+        srv._activeDump = '/dump-sysroot-libs.tar.gz';
+        const busyRes = await fetchRaw('/dump-etc-systemd.tar.gz');
+        assert.equal(busyRes.status, 429);
+        assert.ok(busyRes.raw.toString('utf8').includes('/dump-sysroot-libs.tar.gz'));
+        srv._activeDump = '';
+
+        // 1. /dump-fs-index.txt
+        const idxRes = await fetchRaw('/dump-fs-index.txt');
+        assert.equal(idxRes.status, 200);
+        assert.equal(idxRes.headers['content-type'], 'text/plain; charset=utf-8');
+        const idxTxt = idxRes.raw.toString('utf8');
+        assert.ok(idxTxt.includes('/dev/root / ext4 ro'));
+        assert.ok(idxTxt.includes('avb_MGU_GW_1_SINK_p_ringbuffer'));
+        assert.ok(idxTxt.includes('avb_MGU_GW_1.lock'));
+        assert.ok(idxTxt.includes('/lib/libc.so.6 -> libc-2.25.so'));
+        assert.ok(idxTxt.includes('/proc [excluded]'));
+        assert.ok(idxTxt.includes('/sys [excluded]'));
+        assert.equal(idxTxt.includes('should-not-walk'), false);
+        assert.equal(idxTxt.includes('/proc/999'), false);
+        assert.equal(srv._activeDump, '');
+
+        // 2. /dump-sysroot-libs.tar.gz
+        const libsRes = await fetchRaw('/dump-sysroot-libs.tar.gz');
+        assert.equal(libsRes.status, 200);
+        const libs = extractTgz('libs', libsRes.raw);
+        assert.equal(fs.lstatSync(path.join(libs.dst, 'lib/libc.so.6')).isSymbolicLink(), true);
+        assert.equal(fs.readlinkSync(path.join(libs.dst, 'lib/libc.so.6')), 'libc-2.25.so');
+        assert.equal(fs.lstatSync(path.join(libs.dst, 'lib64')).isSymbolicLink(), true);
+        assert.equal(fs.readlinkSync(path.join(libs.dst, 'lib64')), 'lib');
+        assert.equal(fs.statSync(path.join(libs.dst, 'lib/libc-2.25.so')).mode & 0o777, 0o755);
+        assert.equal(fs.readFileSync(path.join(libs.dst, longRel), 'utf8'), 'LONG_SO');
+        assert.equal(fs.lstatSync(path.join(libs.dst, 'usr/lib/loop')).isSymbolicLink(), true);
+        assert.equal(fs.readlinkSync(path.join(libs.dst, 'usr/lib/loop')), '/usr/lib');
+        assert.equal(fs.existsSync(path.join(libs.dst, 'lib/modules/4.14/test.ko')), false);
+        assert.equal(fs.existsSync(path.join(libs.dst, 'usr/lib/bad.mp4')), false);
+        assert.equal(fs.existsSync(path.join(libs.dst, 'usr/lib/smartx/keep.mp4')), true);
+        assert.equal(srv._activeDump, '');
+
+        // 3. /dump-opt-audio.tar.gz
+        const optRes = await fetchRaw('/dump-opt-audio.tar.gz');
+        assert.equal(optRes.status, 200);
+        const opt = extractTgz('opt', optRes.raw);
+        assert.equal(fs.existsSync(path.join(opt.dst, 'opt/audio/plugin/libmgu_mixer.so')), true);
+        assert.equal(fs.existsSync(path.join(opt.dst, 'opt/audio/plugin/tuning.dat')), true);
+        assert.equal(fs.existsSync(path.join(opt.dst, 'opt/audio/plugin/preset.bin')), true);
+        assert.equal(fs.existsSync(path.join(opt.dst, 'opt/bmw/audio.cfg')), true);
+        assert.equal(fs.existsSync(path.join(opt.dst, 'usr/share/audiomanager/SmartXMGU.bin')), true);
+        assert.equal(fs.existsSync(path.join(opt.dst, 'opt/bmw/maps/huge.mp4')), false);
+        assert.equal(srv._activeDump, '');
+
+        // 4. /dump-etc-systemd.tar.gz
+        const etcRes = await fetchRaw('/dump-etc-systemd.tar.gz');
+        assert.equal(etcRes.status, 200);
+        const etc = extractTgz('etc', etcRes.raw);
+        assert.equal(fs.existsSync(path.join(etc.dst, 'etc/sysconfig/avbstreamhandler_someip')), true);
+        assert.equal(fs.existsSync(path.join(etc.dst, 'lib/systemd/system/avb.service')), true);
+        assert.equal(fs.existsSync(path.join(etc.dst, 'etc/shadow')), false);
+        assert.equal(fs.existsSync(path.join(etc.dst, 'etc/ssl/private.key')), false);
+        assert.equal(srv._activeDump, '');
+
+        // 5. /dump-usr-bin.tar.gz
+        const binRes = await fetchRaw('/dump-usr-bin.tar.gz');
+        assert.equal(binRes.status, 200);
+        const bin = extractTgz('bin', binRes.raw);
+        assert.equal(fs.statSync(path.join(bin.dst, 'usr/bin/AlsaRoutingAdapters')).mode & 0o777, 0o755);
+        assert.equal(fs.lstatSync(path.join(bin.dst, 'usr/bin/AlsaRoutingLink')).isSymbolicLink(), true);
+        assert.equal(fs.readlinkSync(path.join(bin.dst, 'usr/bin/AlsaRoutingLink')), 'AlsaRoutingAdapters');
+        assert.equal(fs.lstatSync(path.join(bin.dst, 'bin')).isSymbolicLink(), true);
+        assert.equal(fs.readlinkSync(path.join(bin.dst, 'bin')), 'usr/bin');
+        assert.equal(srv._activeDump, '');
     } finally {
         await srv.stop();
         fs.rmSync(tmpRoot, { recursive: true, force: true });

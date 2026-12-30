@@ -608,25 +608,83 @@ function writeOctal(buf, off, len, val) {
     buf[off + width] = 0;
 }
 
-function makeTarHeader(entryName, size, mtimeSec) {
-    var hdr = Buffer.alloc(512, 0);
-    var nameBuf = Buffer.from(String(entryName || ''), 'ascii');
-    if (nameBuf.length <= 100) {
-        nameBuf.copy(hdr, 0);
-    } else {
-        var slash = String(entryName || '').lastIndexOf('/');
-        var prefix = slash > 0 ? String(entryName).slice(0, slash) : '';
-        var base = slash > 0 ? String(entryName).slice(slash + 1) : String(entryName);
-        Buffer.from(base, 'ascii').copy(hdr, 0, 0, Math.min(100, base.length));
-        Buffer.from(prefix, 'ascii').copy(hdr, 345, 0, Math.min(155, prefix.length));
+function isPureAscii(str) {
+    var s = String(str || '');
+    for (var i = 0; i < s.length; i++) {
+        if (s.charCodeAt(i) > 0x7f) return false;
     }
-    writeOctal(hdr, 100, 8, 420);        /* 0644 */
-    writeOctal(hdr, 108, 8, 0);          /* uid */
-    writeOctal(hdr, 116, 8, 0);          /* gid */
-    writeOctal(hdr, 124, 12, size);      /* size */
-    writeOctal(hdr, 136, 12, mtimeSec);  /* mtime */
-    hdr.fill(0x20, 148, 156);            /* checksum field as spaces */
-    hdr[156] = 0x30;                     /* typeflag '0' regular file */
+    return true;
+}
+
+function splitUstarPath(entryName) {
+    var s = String(entryName || '');
+    if (s.length <= 100) return { prefix: '', base: s, fits: true };
+    var idx = s.lastIndexOf('/');
+    while (idx > 0) {
+        var prefix = s.slice(0, idx);
+        var base = s.slice(idx + 1);
+        if (prefix.length <= 155 && base.length <= 100) {
+            return { prefix: prefix, base: base, fits: true };
+        }
+        idx = s.lastIndexOf('/', idx - 1);
+    }
+    var lastSlash = s.lastIndexOf('/');
+    var fbBase = lastSlash >= 0 ? s.slice(lastSlash + 1) : s;
+    var fbPrefix = lastSlash > 0 ? s.slice(0, lastSlash) : '';
+    return {
+        prefix: fbPrefix.slice(0, 155),
+        base: fbBase.slice(0, 100),
+        fits: false
+    };
+}
+
+function makeAsciiFallback(str, maxLen) {
+    var s = String(str || '');
+    var out = '';
+    for (var i = 0; i < s.length && out.length < maxLen; i++) {
+        var code = s.charCodeAt(i);
+        out += (code >= 0x20 && code <= 0x7e) ? s.charAt(i) : '_';
+    }
+    return out;
+}
+
+function makePaxRecord(key, value) {
+    var body = String(key) + '=' + String(value) + '\n';
+    var bodyLen = Buffer.byteLength(body, 'utf8');
+    var totalLen = bodyLen + String(bodyLen).length + 1;
+    while (true) {
+        var cand = String(totalLen) + ' ' + body;
+        var actual = Buffer.byteLength(cand, 'utf8');
+        if (actual === totalLen) return Buffer.from(cand, 'utf8');
+        totalLen = actual;
+    }
+}
+
+function makeTarHeader(entryName, size, mtimeSec, opts) {
+    var o = opts || {};
+    var typeflag = o.typeflag ? String(o.typeflag) : '0';
+    var isSymlink = (typeflag === '2');
+    var mode = (typeof o.mode === 'number' && !isNaN(o.mode)) ? (o.mode & 511) : (isSymlink ? 511 : 420);
+    var entrySize = isSymlink ? 0 : size;
+    var hdr = Buffer.alloc(512, 0);
+    var nameStr = String(entryName || '');
+    var split = splitUstarPath(nameStr);
+    if (split.prefix) {
+        Buffer.from(makeAsciiFallback(split.prefix, 155), 'ascii').copy(hdr, 345, 0, Math.min(155, split.prefix.length));
+    }
+    var baseAscii = makeAsciiFallback(split.base, 100);
+    Buffer.from(baseAscii, 'ascii').copy(hdr, 0, 0, Math.min(100, baseAscii.length));
+    writeOctal(hdr, 100, 8, mode);        /* default 0644, symlink 0777 */
+    writeOctal(hdr, 108, 8, 0);           /* uid */
+    writeOctal(hdr, 116, 8, 0);           /* gid */
+    writeOctal(hdr, 124, 12, entrySize);  /* size */
+    writeOctal(hdr, 136, 12, mtimeSec);   /* mtime */
+    hdr.fill(0x20, 148, 156);             /* checksum field as spaces */
+    hdr[156] = typeflag.charCodeAt(0);    /* '0' file, '2' symlink, 'x' PAX */
+    if (isSymlink && o.linkname !== undefined) {
+        var lnAscii = makeAsciiFallback(String(o.linkname || ''), 100);
+        Buffer.from(lnAscii, 'ascii').copy(hdr, 157, 0, Math.min(100, lnAscii.length));
+    }
     hdr.write('ustar\0', 257, 6, 'ascii');
     hdr.write('00', 263, 2, 'ascii');
 
@@ -639,6 +697,31 @@ function makeTarHeader(entryName, size, mtimeSec) {
     hdr[154] = 0;
     hdr[155] = 0x20;
     return hdr;
+}
+
+function makeTarHeaderBuffers(entryName, size, mtimeSec, opts) {
+    var o = opts || {};
+    var typeflag = o.typeflag ? String(o.typeflag) : '0';
+    var isSymlink = (typeflag === '2');
+    var nameStr = String(entryName || '');
+    var linkStr = isSymlink ? String(o.linkname || '') : '';
+    var split = splitUstarPath(nameStr);
+    var needPathPax = (!split.fits || !isPureAscii(nameStr));
+    var needLinkPax = (isSymlink && (linkStr.length > 100 || !isPureAscii(linkStr)));
+    var ustarHdr = makeTarHeader(nameStr, isSymlink ? 0 : size, mtimeSec, o);
+    if (!needPathPax && !needLinkPax) {
+        return [ustarHdr];
+    }
+    var paxParts = [];
+    if (needPathPax) paxParts.push(makePaxRecord('path', nameStr));
+    if (needLinkPax) paxParts.push(makePaxRecord('linkpath', linkStr));
+    var paxData = Buffer.concat(paxParts);
+    var paxHdr = makeTarHeader('PaxHeaders.0/entry', paxData.length, mtimeSec, { mode: 420, typeflag: 'x' });
+    var rem = paxData.length % 512;
+    if (rem !== 0) {
+        return [paxHdr, paxData, Buffer.alloc(512 - rem, 0), ustarHdr];
+    }
+    return [paxHdr, paxData, ustarHdr];
 }
 
 function appendTarEntry(chunks, entryName, dataBuf, mtimeSec) {
@@ -795,6 +878,8 @@ function streamTarGzToResponse(collection, fsMod, req, res, options) {
     for (hk in SEC_HEADERS) {
         if (Object.prototype.hasOwnProperty.call(SEC_HEADERS, hk)) hdrs[hk] = SEC_HEADERS[hk];
     }
+    if (req && typeof req.setTimeout === 'function') req.setTimeout(0);
+    if (res && typeof res.setTimeout === 'function') res.setTimeout(0);
     res.writeHead(200, hdrs);
 
     var gzip = zlib.createGzip({ level: 1, memLevel: 4 });
@@ -1022,6 +1107,723 @@ function filterSmartxPluginsCollection(col) {
     };
 }
 
+var HARD_EXCLUDED_ROOTS = [
+    '/proc', '/sys', '/dev', '/run', '/tmp', '/var/tmp', '/mnt', '/media', '/lost+found'
+];
+
+var SYSROOT_DUMPS = [
+    {
+        id: 'etc-systemd',
+        route: '/dump-etc-systemd.tar.gz',
+        filename: 'mgu-dump-etc-systemd.tar.gz',
+        title: 'ASD-20D MGU Sysroot Dump: /etc + systemd',
+        label: '/etc + systemd (~5-20 MB)',
+        roots: ['/etc', '/lib/systemd', '/usr/lib/systemd'],
+        protectedRoots: [],
+        maxFileBytes: 16 * 1024 * 1024,
+        maxTotalBytes: 128 * 1024 * 1024,
+        maxEntries: 30000,
+        skipFileRe: /(^|\/)(shadow|gshadow|.*_key|.*\.key|.*\.p12|.*\.pfx)$/i
+    },
+    {
+        id: 'opt-audio',
+        route: '/dump-opt-audio.tar.gz',
+        filename: 'mgu-dump-opt-audio.tar.gz',
+        title: 'ASD-20D MGU Sysroot Dump: /opt audio + configs',
+        label: '/opt audio + configs (no maps/media)',
+        roots: [
+            '/opt/audio', '/opt/harman', '/opt/harman-becker', '/opt/bmw',
+            '/opt/intel', '/opt/mediaservice', '/opt/oap',
+            '/usr/share/audiomanager', '/usr/share/alsa', '/var/opt'
+        ],
+        protectedRoots: ['/opt/audio', '/usr/share/audiomanager', '/usr/share/alsa'],
+        maxFileBytes: 64 * 1024 * 1024,
+        maxTotalBytes: 512 * 1024 * 1024,
+        maxEntries: 40000,
+        skipDirNameRe: /^(maps?|nav|navigation|gracenote|speechdata|tts|voices?|textures?|3dmodels?|videos?|movies?|music|cache|caches|logs?|tmp|__pycache__|node_modules|doc|docs|man|locale|locales)$/i,
+        skipExtRe: /\.(mp4|mkv|avi|mov|webm|wav|mp3|flac|ogg|aac|m4a|png|jpg|jpeg|webp|bmp|tga|dds|ttf|otf|woff|woff2|psf|vbf|sqlite|sqlite3|db-wal|db-shm|iso|img|gz|xz|bz2|zip|tar)$/i
+    },
+    {
+        id: 'sysroot-libs',
+        route: '/dump-sysroot-libs.tar.gz',
+        filename: 'mgu-dump-sysroot-libs.tar.gz',
+        title: 'ASD-20D MGU Sysroot Dump: /lib + /usr/lib (chroot libs)',
+        label: '/lib + /usr/lib (chroot libs + symlinks)',
+        roots: ['/lib', '/lib64', '/usr/lib', '/usr/lib64', '/usr/libexec'],
+        protectedRoots: ['/usr/lib/audiomanager', '/usr/lib/alsa-lib', '/usr/lib/smartx'],
+        maxFileBytes: 64 * 1024 * 1024,
+        maxTotalBytes: 768 * 1024 * 1024,
+        maxEntries: 60000,
+        skipPathRe: /^\/(usr\/)?lib\/(modules|firmware)(\/|$)/,
+        skipDirNameRe: /^(locale|locales|gconv|perl|perl5|node_modules|__pycache__|test|tests|doc|docs|man|icons|fonts|terminfo|zoneinfo)$/i,
+        skipExtRe: /\.(a|pyc|pyo|mp4|mkv|avi|mov|webm|wav|mp3|flac|ogg|aac|m4a|png|jpg|jpeg|webp|bmp|tga|dds|ttf|otf|woff|woff2|psf|vbf|iso|img)$/i
+    },
+    {
+        id: 'usr-bin',
+        route: '/dump-usr-bin.tar.gz',
+        filename: 'mgu-dump-usr-bin.tar.gz',
+        title: 'ASD-20D MGU Sysroot Dump: /bin + /sbin + /usr/bin + /usr/sbin',
+        label: '/bin + /sbin + /usr/bin + /usr/sbin',
+        roots: ['/bin', '/sbin', '/usr/bin', '/usr/sbin'],
+        protectedRoots: [],
+        maxFileBytes: 64 * 1024 * 1024,
+        maxTotalBytes: 512 * 1024 * 1024,
+        maxEntries: 30000,
+        skipExtRe: /\.(pyc|pyo|iso|img)$/i
+    }
+];
+
+function normalizeOrigPath(p) {
+    var s = String(p || '');
+    if (!s || s === '/') return '/';
+    s = s.replace(/\/+/g, '/');
+    if (s.charAt(0) !== '/') s = '/' + s;
+    while (s.length > 1 && s.charAt(s.length - 1) === '/') s = s.slice(0, -1);
+    return s;
+}
+
+function isHardExcludedPath(origPath) {
+    var norm = normalizeOrigPath(origPath);
+    for (var i = 0; i < HARD_EXCLUDED_ROOTS.length; i++) {
+        var ex = HARD_EXCLUDED_ROOTS[i];
+        if (norm === ex || norm.indexOf(ex + '/') === 0) return true;
+    }
+    return false;
+}
+
+function isProtectedPath(origPath, protectedRoots) {
+    if (!Array.isArray(protectedRoots) || !protectedRoots.length) return false;
+    var norm = normalizeOrigPath(origPath);
+    for (var i = 0; i < protectedRoots.length; i++) {
+        var pr = normalizeOrigPath(protectedRoots[i]);
+        if (norm === pr || norm.indexOf(pr + '/') === 0) return true;
+    }
+    return false;
+}
+
+function joinOrigPath(dir, name) {
+    if (dir === '/') return '/' + name;
+    return dir + '/' + name;
+}
+
+function baseNameOf(origPath) {
+    var idx = origPath.lastIndexOf('/');
+    return idx >= 0 ? origPath.slice(idx + 1) : origPath;
+}
+
+function streamDirectoryDumpToResponse(spec, fsMod, pathHelper, req, res, onDone) {
+    var mod = fsMod || fs;
+    var pHelper = typeof pathHelper === 'function' ? pathHelper : function (p) { return p; };
+    var roots = Array.isArray(spec && spec.roots) ? spec.roots : [];
+    var protectedRoots = Array.isArray(spec && spec.protectedRoots) ? spec.protectedRoots : [];
+    var maxFileBytes = (spec && typeof spec.maxFileBytes === 'number') ? spec.maxFileBytes : (64 * 1024 * 1024);
+    var maxTotalBytes = (spec && typeof spec.maxTotalBytes === 'number') ? spec.maxTotalBytes : (512 * 1024 * 1024);
+    var maxEntries = (spec && typeof spec.maxEntries === 'number') ? spec.maxEntries : 50000;
+    var filename = (spec && spec.filename) ? spec.filename : 'mgu-dump.tar.gz';
+    var title = (spec && spec.title) ? spec.title : 'ASD-20D MGU Sysroot Dump';
+    var zeroBuf = Buffer.alloc(512, 0);
+    var nowSec = Math.floor(Date.now() / 1000);
+
+    var doneCalled = false;
+    function notifyDone() {
+        if (doneCalled) return;
+        doneCalled = true;
+        if (typeof onDone === 'function') {
+            try { onDone(); } catch (de) {}
+        }
+    }
+
+    var hdrs = {
+        'Content-Type': 'application/gzip',
+        'Content-Disposition': 'attachment; filename="' + filename + '"'
+    };
+    var hk;
+    for (hk in SEC_HEADERS) {
+        if (Object.prototype.hasOwnProperty.call(SEC_HEADERS, hk)) hdrs[hk] = SEC_HEADERS[hk];
+    }
+    if (req && typeof req.setTimeout === 'function') req.setTimeout(0);
+    if (res && typeof res.setTimeout === 'function') res.setTimeout(0);
+    res.writeHead(200, hdrs);
+
+    var gzip = zlib.createGzip({ level: 1, memLevel: 4 });
+    var aborted = false;
+    var resFinished = false;
+    var activeFd = -1;
+
+    function closeActiveFd() {
+        if (activeFd >= 0) {
+            var fdToClose = activeFd;
+            activeFd = -1;
+            try { mod.close(fdToClose, function () {}); } catch (ce) {}
+        }
+    }
+
+    function abortStream() {
+        if (aborted) {
+            notifyDone();
+            return;
+        }
+        aborted = true;
+        closeActiveFd();
+        try {
+            if (typeof gzip.destroy === 'function') gzip.destroy();
+            else gzip.end();
+        } catch (de) {}
+        notifyDone();
+    }
+
+    res.on('finish', function () {
+        resFinished = true;
+        notifyDone();
+    });
+    res.on('close', function () {
+        if (!resFinished) abortStream();
+        else notifyDone();
+    });
+    res.on('error', abortStream);
+    gzip.on('error', function () {
+        abortStream();
+        try { if (!resFinished) res.end(); } catch (ee) {}
+    });
+    gzip.pipe(res);
+
+    function writeChunk(buf, cb) {
+        if (aborted) return;
+        if (!buf || buf.length === 0) return cb();
+        var ok = true;
+        try {
+            ok = gzip.write(buf);
+        } catch (we) {
+            return abortStream();
+        }
+        if (ok) return cb();
+        var onDrain = function () {
+            gzip.removeListener('error', onErr);
+            cb();
+        };
+        var onErr = function () {
+            gzip.removeListener('drain', onDrain);
+        };
+        gzip.once('drain', onDrain);
+        gzip.once('error', onErr);
+    }
+
+    function writeBuffers(bufs, cb) {
+        function step(i) {
+            if (aborted) return;
+            if (i >= bufs.length) return cb();
+            writeChunk(bufs[i], function () {
+                step(i + 1);
+            });
+        }
+        step(0);
+    }
+
+    function writePadding(size, cb) {
+        var rem = size % 512;
+        if (rem === 0) return cb();
+        return writeChunk(zeroBuf.slice(0, 512 - rem), cb);
+    }
+
+    function writeZeroBytes(remaining, cb) {
+        if (aborted) return;
+        if (remaining <= 0) return cb();
+        var take = remaining > 512 ? 512 : remaining;
+        writeChunk(zeroBuf.slice(0, take), function () {
+            writeZeroBytes(remaining - take, cb);
+        });
+    }
+
+    var seen = Object.create(null);
+    var stack = [];
+    var rootIdx = 0;
+    var archivedFiles = 0;
+    var archivedSymlinks = 0;
+    var archivedSample = [];
+    var skippedCount = 0;
+    var skippedSample = [];
+    var usedBytes = 0;
+    var stopReason = '';
+    var MAX_ARCHIVED_SAMPLE = 2000;
+    var MAX_SKIPPED_SAMPLE = 1500;
+
+    function recordSkip(origPath, reason) {
+        skippedCount++;
+        if (skippedSample.length < MAX_SKIPPED_SAMPLE) {
+            skippedSample.push(origPath + '\t' + reason);
+        }
+    }
+
+    function recordArchived(archivePath, isLink) {
+        if (isLink) archivedSymlinks++;
+        else archivedFiles++;
+        if (archivedSample.length < MAX_ARCHIVED_SAMPLE) {
+            archivedSample.push((isLink ? 'L ' : 'F ') + archivePath);
+        }
+    }
+
+    function finishDump() {
+        if (aborted) return;
+        var lines = [];
+        lines.push(title);
+        lines.push('at: ' + new Date().toISOString());
+        lines.push('roots: ' + roots.join(', '));
+        lines.push('files: ' + archivedFiles + ', symlinks: ' + archivedSymlinks + ', bytes: ' + usedBytes + ', skipped: ' + skippedCount);
+        if (stopReason) lines.push('stopped: ' + stopReason);
+        lines.push('');
+        lines.push('=== ARCHIVED (sample up to ' + MAX_ARCHIVED_SAMPLE + ') ===');
+        if (archivedSample.length) {
+            for (var ai = 0; ai < archivedSample.length; ai++) lines.push(archivedSample[ai]);
+            if ((archivedFiles + archivedSymlinks) > archivedSample.length) {
+                lines.push('... (' + ((archivedFiles + archivedSymlinks) - archivedSample.length) + ' more)');
+            }
+        } else {
+            lines.push('(none)');
+        }
+        if (skippedSample.length) {
+            lines.push('');
+            lines.push('=== SKIPPED (sample up to ' + MAX_SKIPPED_SAMPLE + ') ===');
+            for (var si = 0; si < skippedSample.length; si++) lines.push(skippedSample[si]);
+            if (skippedCount > skippedSample.length) {
+                lines.push('... (' + (skippedCount - skippedSample.length) + ' more)');
+            }
+        }
+        var manifestBuf = Buffer.from(lines.join('\n') + '\n', 'utf8');
+        var hdrBufs = makeTarHeaderBuffers('manifest.txt', manifestBuf.length, nowSec, { mode: 420, typeflag: '0' });
+        writeBuffers(hdrBufs, function () {
+            writeChunk(manifestBuf, function () {
+                writePadding(manifestBuf.length, function () {
+                    writeChunk(Buffer.alloc(1024, 0), function () {
+                        if (!aborted) {
+                            try { gzip.end(); } catch (ee) {}
+                        }
+                    });
+                });
+            });
+        });
+    }
+
+    function processPath(origPath, isRoot, cb) {
+        if (aborted) return;
+        var norm = normalizeOrigPath(origPath);
+        if (isHardExcludedPath(norm)) {
+            recordSkip(norm, 'hard_excluded');
+            return cb();
+        }
+        if (spec && spec.skipPathRe && spec.skipPathRe.test(norm)) {
+            recordSkip(norm, 'skip_path');
+            return cb();
+        }
+        if (seen[norm]) return cb();
+        seen[norm] = true;
+
+        var prot = isProtectedPath(norm, protectedRoots);
+        var base = baseNameOf(norm);
+        if (spec && spec.skipFileRe && spec.skipFileRe.test(norm)) {
+            recordSkip(norm, 'skip_file');
+            return cb();
+        }
+        if ((archivedFiles + archivedSymlinks) >= maxEntries) {
+            if (!stopReason) stopReason = 'max_entries';
+            recordSkip(norm, 'max_entries');
+            return cb();
+        }
+
+        var fullPath = pHelper(norm);
+        var archivePath = norm.replace(/^\/+/, '');
+        if (!archivePath) return cb();
+
+        mod.lstat(fullPath, function (err, st) {
+            if (aborted) return;
+            if (err || !st) {
+                if (!isRoot) recordSkip(norm, err && err.code ? err.code : 'lstat_failed');
+                return cb();
+            }
+            var mtimeSec = (st.mtime && typeof st.mtime.getTime === 'function')
+                ? Math.floor(st.mtime.getTime() / 1000)
+                : nowSec;
+            if (st.isSymbolicLink && st.isSymbolicLink()) {
+                mod.readlink(fullPath, function (rlErr, target) {
+                    if (aborted) return;
+                    if (rlErr || target === undefined || target === null) {
+                        recordSkip(norm, 'readlink_failed');
+                        return cb();
+                    }
+                    var linkBufs = makeTarHeaderBuffers(archivePath, 0, mtimeSec, {
+                        typeflag: '2',
+                        mode: 511,
+                        linkname: String(target)
+                    });
+                    recordArchived(archivePath + ' -> ' + String(target), true);
+                    writeBuffers(linkBufs, cb);
+                });
+                return;
+            }
+            if (st.isDirectory && st.isDirectory()) {
+                if (!isRoot && !prot && spec && spec.skipDirNameRe && spec.skipDirNameRe.test(base)) {
+                    recordSkip(norm, 'skip_dir');
+                    return cb();
+                }
+                mod.readdir(fullPath, function (rdErr, names) {
+                    if (aborted) return;
+                    if (rdErr || !Array.isArray(names)) {
+                        recordSkip(norm, rdErr && rdErr.code ? rdErr.code : 'readdir_failed');
+                        return cb();
+                    }
+                    names.sort();
+                    stack.push({ origDir: norm, fullDir: fullPath, entries: names, idx: 0 });
+                    cb();
+                });
+                return;
+            }
+            if (!st.isFile || !st.isFile()) {
+                recordSkip(norm, 'special_file');
+                return cb();
+            }
+            if (!prot && spec && spec.skipExtRe && spec.skipExtRe.test(base)) {
+                recordSkip(norm, 'skip_ext');
+                return cb();
+            }
+            var stSize = typeof st.size === 'number' ? st.size : 0;
+            if (stSize > maxFileBytes) {
+                recordSkip(norm, 'max_file_bytes');
+                return cb();
+            }
+            if (usedBytes + stSize > maxTotalBytes) {
+                recordSkip(norm, 'max_total_bytes');
+                return cb();
+            }
+            var fileMode = (typeof st.mode === 'number' && (st.mode & 511)) ? (st.mode & 511) : 420;
+            mod.open(fullPath, 'r', function (oErr, fd) {
+                if (aborted) {
+                    if (!oErr && fd >= 0) { try { mod.close(fd, function () {}); } catch (ce) {} }
+                    return;
+                }
+                if (oErr || fd < 0) {
+                    recordSkip(norm, oErr && oErr.code ? oErr.code : 'open_failed');
+                    return cb();
+                }
+                activeFd = fd;
+                mod.fstat(fd, function (sErr, fst) {
+                    if (aborted) return closeActiveFd();
+                    if (sErr || !fst || !fst.isFile || !fst.isFile()) {
+                        closeActiveFd();
+                        recordSkip(norm, 'fstat_failed');
+                        return cb();
+                    }
+                    var fileSize = typeof fst.size === 'number' ? fst.size : 0;
+                    if (fileSize > maxFileBytes) {
+                        closeActiveFd();
+                        recordSkip(norm, 'max_file_bytes');
+                        return cb();
+                    }
+                    if (usedBytes + fileSize > maxTotalBytes) {
+                        closeActiveFd();
+                        recordSkip(norm, 'max_total_bytes');
+                        return cb();
+                    }
+                    var realMode = (typeof fst.mode === 'number' && (fst.mode & 511)) ? (fst.mode & 511) : fileMode;
+                    var hdrBufs = makeTarHeaderBuffers(archivePath, fileSize, mtimeSec, {
+                        typeflag: '0',
+                        mode: realMode
+                    });
+                    var remaining = fileSize;
+                    var offset = 0;
+
+                    function doneEntry() {
+                        closeActiveFd();
+                        if (aborted) return;
+                        usedBytes += fileSize;
+                        recordArchived(archivePath, false);
+                        writePadding(fileSize, cb);
+                    }
+
+                    function readNextChunk() {
+                        if (aborted) return closeActiveFd();
+                        if (remaining <= 0) return doneEntry();
+                        var toRead = remaining > STREAM_CHUNK_BYTES ? STREAM_CHUNK_BYTES : remaining;
+                        var readBuf = Buffer.allocUnsafe(toRead);
+                        mod.read(fd, readBuf, 0, toRead, offset, function (rdErr, bytesRead) {
+                            if (aborted) return closeActiveFd();
+                            if (rdErr || bytesRead <= 0) {
+                                return writeZeroBytes(remaining, doneEntry);
+                            }
+                            var slice = bytesRead === readBuf.length ? readBuf : readBuf.slice(0, bytesRead);
+                            offset += bytesRead;
+                            remaining -= bytesRead;
+                            writeChunk(slice, readNextChunk);
+                        });
+                    }
+
+                    writeBuffers(hdrBufs, readNextChunk);
+                });
+            });
+        });
+    }
+
+    function pump() {
+        if (aborted) return;
+        if (stopReason === 'max_entries') return finishDump();
+        setImmediate(function () {
+            if (aborted) return;
+            if (stack.length > 0) {
+                var frame = stack[stack.length - 1];
+                if (frame.idx >= frame.entries.length) {
+                    stack.pop();
+                    return pump();
+                }
+                var name = frame.entries[frame.idx++];
+                if (!name || name === '.' || name === '..') return pump();
+                var childPath = joinOrigPath(frame.origDir, name);
+                return processPath(childPath, false, pump);
+            }
+            if (rootIdx < roots.length) {
+                var rPath = roots[rootIdx++];
+                return processPath(rPath, true, pump);
+            }
+            return finishDump();
+        });
+    }
+
+    pump();
+}
+
+function formatOctalMode(mode) {
+    var s = ((typeof mode === 'number' ? mode : 0) & 511).toString(8);
+    while (s.length < 4) s = '0' + s;
+    return s;
+}
+
+function streamFsIndexToResponse(fsMod, pathHelper, req, res, onDone) {
+    var mod = fsMod || fs;
+    var pHelper = typeof pathHelper === 'function' ? pathHelper : function (p) { return p; };
+    var MAX_INDEX_ENTRIES = 200000;
+    var BATCH_BYTES = 16384;
+
+    var doneCalled = false;
+    function notifyDone() {
+        if (doneCalled) return;
+        doneCalled = true;
+        if (typeof onDone === 'function') {
+            try { onDone(); } catch (de) {}
+        }
+    }
+
+    var hdrs = {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="mgu-fs-index.txt"'
+    };
+    var hk;
+    for (hk in SEC_HEADERS) {
+        if (Object.prototype.hasOwnProperty.call(SEC_HEADERS, hk)) hdrs[hk] = SEC_HEADERS[hk];
+    }
+    if (req && typeof req.setTimeout === 'function') req.setTimeout(0);
+    if (res && typeof res.setTimeout === 'function') res.setTimeout(0);
+    res.writeHead(200, hdrs);
+
+    var aborted = false;
+    var resFinished = false;
+    function abortStream() {
+        aborted = true;
+        notifyDone();
+    }
+    res.on('finish', function () {
+        resFinished = true;
+        notifyDone();
+    });
+    res.on('close', function () {
+        if (!resFinished) abortStream();
+        else notifyDone();
+    });
+    res.on('error', abortStream);
+
+    var outBuf = '';
+    function writeText(chunk, cb) {
+        if (aborted) return;
+        if (!chunk) return cb();
+        var ok = true;
+        try {
+            ok = res.write(chunk, 'utf8');
+        } catch (we) {
+            return abortStream();
+        }
+        if (ok) return cb();
+        res.once('drain', cb);
+    }
+
+    function pushLine(line, cb) {
+        outBuf += line + '\n';
+        if (outBuf.length >= BATCH_BYTES) {
+            var toSend = outBuf;
+            outBuf = '';
+            return writeText(toSend, cb);
+        }
+        return cb();
+    }
+
+    function flushBuf(cb) {
+        if (!outBuf) return cb();
+        var toSend = outBuf;
+        outBuf = '';
+        return writeText(toSend, cb);
+    }
+
+    function listFlatDir(origDir, cb) {
+        var full = pHelper(origDir);
+        mod.readdir(full, function (err, names) {
+            if (aborted) return;
+            pushLine('=== ' + origDir + ' ===', function () {
+                if (err || !Array.isArray(names)) {
+                    return pushLine('(unavailable: ' + (err && err.code ? err.code : 'error') + ')', cb);
+                }
+                names.sort();
+                var i = 0;
+                function next() {
+                    if (aborted) return;
+                    if (i >= names.length) return cb();
+                    var nm = names[i++];
+                    var ep = joinOrigPath(origDir, nm);
+                    mod.lstat(pHelper(ep), function (se, st) {
+                        if (aborted) return;
+                        if (se || !st) return pushLine('? ---- - ' + ep, next);
+                        var kind = (st.isSymbolicLink && st.isSymbolicLink()) ? 'l'
+                            : (st.isDirectory && st.isDirectory()) ? 'd'
+                            : (st.isFile && st.isFile()) ? 'f' : '?';
+                        var sz = typeof st.size === 'number' ? st.size : 0;
+                        var line = kind + ' ' + formatOctalMode(st.mode) + ' ' + sz + ' ' + ep;
+                        if (kind === 'l') {
+                            mod.readlink(pHelper(ep), function (rle, target) {
+                                if (aborted) return;
+                                if (!rle && target !== undefined && target !== null) line += ' -> ' + String(target);
+                                pushLine(line, next);
+                            });
+                        } else {
+                            pushLine(line, next);
+                        }
+                    });
+                }
+                next();
+            });
+        });
+    }
+
+    function startWalk() {
+        var stack = [];
+        var count = 0;
+        var truncated = false;
+
+        function pushRoot(cb) {
+            mod.readdir(pHelper('/'), function (err, names) {
+                if (aborted) return;
+                if (err || !Array.isArray(names)) {
+                    return pushLine('(cannot read /: ' + (err && err.code ? err.code : 'error') + ')', cb);
+                }
+                names.sort();
+                stack.push({ origDir: '/', entries: names, idx: 0 });
+                cb();
+            });
+        }
+
+        function finishIndex() {
+            var footer = '\n=== SUMMARY ===\nentries: ' + count + (truncated ? ' (truncated at ' + MAX_INDEX_ENTRIES + ')' : '') + '\n';
+            pushLine(footer, function () {
+                flushBuf(function () {
+                    if (!aborted && !resFinished) {
+                        try { res.end(); } catch (ee) {}
+                    }
+                });
+            });
+        }
+
+        function pump() {
+            if (aborted) return;
+            if (count >= MAX_INDEX_ENTRIES) {
+                truncated = true;
+                return finishIndex();
+            }
+            setImmediate(function () {
+                if (aborted) return;
+                if (!stack.length) return finishIndex();
+                var frame = stack[stack.length - 1];
+                if (frame.idx >= frame.entries.length) {
+                    stack.pop();
+                    return pump();
+                }
+                var nm = frame.entries[frame.idx++];
+                if (!nm || nm === '.' || nm === '..') return pump();
+                var origPath = joinOrigPath(frame.origDir, nm);
+                if (isHardExcludedPath(origPath)) {
+                    count++;
+                    return pushLine('d ---- 0 ' + origPath + ' [excluded]', pump);
+                }
+                mod.lstat(pHelper(origPath), function (se, st) {
+                    if (aborted) return;
+                    if (se || !st) {
+                        count++;
+                        return pushLine('? ---- - ' + origPath, pump);
+                    }
+                    count++;
+                    var kind = (st.isSymbolicLink && st.isSymbolicLink()) ? 'l'
+                        : (st.isDirectory && st.isDirectory()) ? 'd'
+                        : (st.isFile && st.isFile()) ? 'f' : '?';
+                    var sz = typeof st.size === 'number' ? st.size : 0;
+                    var line = kind + ' ' + formatOctalMode(st.mode) + ' ' + sz + ' ' + origPath;
+                    if (kind === 'l') {
+                        return mod.readlink(pHelper(origPath), function (rle, target) {
+                            if (aborted) return;
+                            if (!rle && target !== undefined && target !== null) line += ' -> ' + String(target);
+                            pushLine(line, pump);
+                        });
+                    }
+                    if (kind === 'd') {
+                        return pushLine(line, function () {
+                            mod.readdir(pHelper(origPath), function (re, names) {
+                                if (aborted) return;
+                                if (!re && Array.isArray(names)) {
+                                    names.sort();
+                                    stack.push({ origDir: origPath, entries: names, idx: 0 });
+                                }
+                                pump();
+                            });
+                        });
+                    }
+                    return pushLine(line, pump);
+                });
+            });
+        }
+
+        pushLine('=== FILESYSTEM INDEX (/) ===', function () {
+            pushRoot(pump);
+        });
+    }
+
+    var cpuCount = 0;
+    try { cpuCount = os.cpus().length; } catch (ce) {}
+    var header = [
+        '=== ASD-20D MGU FILESYSTEM INDEX ===',
+        'at: ' + new Date().toISOString(),
+        'platform: ' + os.platform() + ' ' + os.arch() + ' release=' + os.release(),
+        'node: ' + process.version + ' cpus=' + cpuCount + ' totalmem=' + os.totalmem(),
+        'hard_excluded: ' + HARD_EXCLUDED_ROOTS.join(', '),
+        ''
+    ].join('\n');
+
+    pushLine(header, function () {
+        mod.readFile(pHelper('/proc/mounts'), 'utf8', function (me, mountsTxt) {
+            if (aborted) return;
+            pushLine('=== /proc/mounts ===\n' + (me ? '(unavailable)' : String(mountsTxt || '').trim()) + '\n', function () {
+                listFlatDir('/dev/shm', function () {
+                    pushLine('', function () {
+                        listFlatDir('/run/smartx', function () {
+                            pushLine('', startWalk);
+                        });
+                    });
+                });
+            });
+        });
+    });
+}
+
 function formatKb(bytes) {
     var kb = (Number(bytes) || 0) / 1024;
     if (kb < 10) return kb.toFixed(1) + ' KB';
@@ -1105,6 +1907,18 @@ function buildHtml(data) {
         '<a class="btn" href="/ram-avb-test.log">Download RAM/AVB Test Log (' + (ramAvbTestLog ? 'ready' : 'not run') + ')</a>' +
         '<a class="btn" href="/bins.json">Bins JSON</a>' +
         '</div>' +
+        '<h2>Full MGU Bench / Chroot Sysroot Dump (streaming, OOM-safe)</h2>' +
+        '<div class="row">' +
+        '<a class="btn" style="background:#1e5f74" href="/dump-fs-index.txt">FS Index (mgu-fs-index.txt)</a>' +
+        (function () {
+            var html = '';
+            for (var di = 0; di < SYSROOT_DUMPS.length; di++) {
+                var ds = SYSROOT_DUMPS[di];
+                html += '<a class="btn" style="background:#1e5f74" href="' + escapeHtml(ds.route) + '">' + escapeHtml(ds.label) + '</a>';
+            }
+            return html;
+        })() +
+        '</div>' +
         '<h2>AudioManager .bin &amp; Config Files (' + binFiles.length + ')</h2>' +
         binsHtml +
         '<h2>AVB Runtime + RAM Gateway Files (' + runtimeFiles.length + ' files available)</h2>' +
@@ -1138,6 +1952,7 @@ function WifiLogServer(opts) {
     this.listening = false;
     this.error = '';
     this.lastAddr = FALLBACK_HOST;
+    this._activeDump = '';
 }
 
 WifiLogServer.prototype.primaryHost = function () {
@@ -1250,6 +2065,37 @@ WifiLogServer.prototype._handleRequest = function (req, res) {
             });
         } catch (pluginError) {
             return sendText(res, 500, 'Error building SmartX plugins archive: ' + String(pluginError && pluginError.message ? pluginError.message : pluginError) + '\n');
+        }
+    }
+    if (pathname === '/dump-fs-index.txt') {
+        if (this._activeDump) {
+            return sendText(res, 429, 'Another MGU dump is already streaming (' + this._activeDump + '); wait for it to finish.\n');
+        }
+        this._activeDump = pathname;
+        try {
+            return streamFsIndexToResponse(this.fsMod, this.pathHelper, req, res, function () {
+                if (self._activeDump === pathname) self._activeDump = '';
+            });
+        } catch (idxErr) {
+            if (this._activeDump === pathname) this._activeDump = '';
+            return sendText(res, 500, 'Error streaming filesystem index: ' + String(idxErr && idxErr.message ? idxErr.message : idxErr) + '\n');
+        }
+    }
+    for (var sdi = 0; sdi < SYSROOT_DUMPS.length; sdi++) {
+        var dumpSpec = SYSROOT_DUMPS[sdi];
+        if (pathname === dumpSpec.route) {
+            if (this._activeDump) {
+                return sendText(res, 429, 'Another MGU dump is already streaming (' + this._activeDump + '); wait for it to finish.\n');
+            }
+            this._activeDump = pathname;
+            try {
+                return streamDirectoryDumpToResponse(dumpSpec, this.fsMod, this.pathHelper, req, res, function () {
+                    if (self._activeDump === pathname) self._activeDump = '';
+                });
+            } catch (dumpErr) {
+                if (this._activeDump === pathname) this._activeDump = '';
+                return sendText(res, 500, 'Error streaming sysroot dump: ' + String(dumpErr && dumpErr.message ? dumpErr.message : dumpErr) + '\n');
+            }
         }
     }
     if (pathname === '/bins.tar.gz') {
@@ -1368,8 +2214,12 @@ module.exports = {
     collectConfigFiles: collectConfigFiles,
     collectSystemBinaryFiles: collectSystemBinaryFiles,
     filterSmartxPluginsCollection: filterSmartxPluginsCollection,
+    SYSROOT_DUMPS: SYSROOT_DUMPS,
     buildTarGz: buildTarGz,
     streamTarGzToResponse: streamTarGzToResponse,
+    streamDirectoryDumpToResponse: streamDirectoryDumpToResponse,
+    streamFsIndexToResponse: streamFsIndexToResponse,
+    makeTarHeaderBuffers: makeTarHeaderBuffers,
     ownAddresses: ownAddresses,
     privateAddress: privateAddress,
     DEFAULT_PORT: DEFAULT_PORT

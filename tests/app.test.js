@@ -72,6 +72,9 @@ test('client.js v0.3.0 packAsk and parseSay 48B/32B framing + pingCh 1..8', () =
     assert.equal(buf.readUInt8(45), 25);
     assert.equal(buf.readUInt8(46), 1 | 2 | 4 | 8);
     assert.equal(buf.readUInt8(47), 4); // CH4 pingCh
+    assert.equal(client.FLAG2_STRAIGHT_PIPE, 16);
+    const bufSp = client.packAsk({ on: true, outputMode: 5, straightPipe: true });
+    assert.equal((bufSp.readUInt8(46) & client.FLAG2_STRAIGHT_PIPE), 16);
     const buf8 = client.packAsk({ on: true, outputMode: 2, pingCh: 8 });
     assert.equal(buf8.readUInt8(47), 8);
 
@@ -485,6 +488,15 @@ test('main.js controller sticky-zero FES guard, drive mode theme, mute, and acti
         ctrl.actions.runChannelPing();
         assert.equal(ctrl.getState().pingCh, 0);
 
+        // Straight-pipe (DPF OFF) toggle sets FLAG2_STRAIGHT_PIPE in buildAsk
+        assert.equal(ctrl.buildViewModel().straightPipe, false);
+        assert.equal((ctrl.buildAsk(0, 0.05, 0, 0, 0).flags2 & client.FLAG2_STRAIGHT_PIPE), 0);
+        ctrl.actions.toggleStraightPipe();
+        assert.equal(ctrl.buildViewModel().straightPipe, true);
+        assert.equal((ctrl.buildAsk(0, 0.05, 0, 0, 0).flags2 & client.FLAG2_STRAIGHT_PIPE), client.FLAG2_STRAIGHT_PIPE);
+        ctrl.actions.toggleStraightPipe();
+        assert.equal(ctrl.buildViewModel().straightPipe, false);
+
         // Wi-Fi log export starts/stops cleanly and exposes URL in ViewModel
         await ctrl.actions.toggleWifiLog();
         assert.equal(ctrl.getState().wifiActive, true);
@@ -530,6 +542,7 @@ test('ui_mgu22.js renders all 5 tabs on both GPU Recorder (OP.GLYPHS, zero M.IMA
         volume: 70, volEditing: true, humpPct: 100, highPct: 100,
         rearDoorPct: 60, turboRightPct: 85, spatialRearPct: 100,
         highAttackMs: 270, highReleaseMs: 45, logic7: true, autoDriveMode: true,
+        straightPipe: true, maxTorqueNm: 528,
         engine: { state: 'running', realtime: true, band1Pct: 65, rearPct: 32, band2Pct: 78, turboPct: 54, maxBlockUs: 68, underruns: 0, mixedBlocks: 12, cutActive: true, deltaPhase: 3, deltaPhaseName: 'SHIFT CUT', deltaTqPct: -42 },
         engineConnected: true, engineError: '', routeState: 'joined', routeWhy: '', activeSources: 'CarLifeMedia',
         signalRows: [
@@ -550,7 +563,7 @@ test('ui_mgu22.js renders all 5 tabs on both GPU Recorder (OP.GLYPHS, zero M.IMA
     const actions = {
         setPage: noop, toggleSound: noop, cyclePreset: noop, runDemo: noop, runChannelPing: noop, cycleOutput: noop,
         toggleVolEdit: noop, exitVolEdit: noop, stepVolume: noop, stepHump: noop, stepHigh: noop,
-        stepRearDoor: noop, stepTurbo: noop, toggleLogic7: noop, toggleAutoMode: noop,
+        stepRearDoor: noop, stepTurbo: noop, toggleLogic7: noop, toggleAutoMode: noop, toggleStraightPipe: noop,
         cycleBloom: noop, cycleCut: noop, refreshRoute: noop, resetDefaults: noop, toggleWifiLog: noop,
         runAudioProbe: noop, openAndRunProbe: noop, prevProbePage: noop, nextProbePage: noop, nextProbeSection: noop
     };
@@ -882,18 +895,18 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     }
 });
 
-test('mgu-repo.json v0.5.3 schema: 1 integrity, app v0.5.3, engine v0.5.3, on-car oap-sdk build, and renderd tools', () => {
+test('mgu-repo.json v0.5.4 schema: 1 integrity, app v0.5.4, engine v0.5.4, on-car oap-sdk build, and renderd tools', () => {
     const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
     const appJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
     assert.equal(repo.schema, 1);
-    assert.equal(appJson.version, '0.5.3');
-    assert.equal(appJson.requires['asd20d-engine'], '0.5.3');
+    assert.equal(appJson.version, '0.5.4');
+    assert.equal(appJson.requires['asd20d-engine'], '0.5.4');
     const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
     const appComp = repo.components.find((c) => c.id === 'asd20d');
     assert.ok(engineComp && appComp);
-    assert.equal(engineComp.version, '0.5.3');
+    assert.equal(engineComp.version, '0.5.4');
     assert.equal(appComp.requires['mgu-deploy'], '0.6.1');
-    assert.equal(appComp.requires['asd20d-engine'], '0.5.3');
+    assert.equal(appComp.requires['asd20d-engine'], '0.5.4');
     assert.equal(appComp.requires['idrive7-renderd'], '2.1.19');
     assert.equal(appComp.requires['mgu-inputgate'], '1.1.0');
     assert.equal(appComp.build.python, 'kit/tools/build.py');
@@ -904,7 +917,7 @@ test('mgu-repo.json v0.5.3 schema: 1 integrity, app v0.5.3, engine v0.5.3, on-ca
     assert.ok(fs.existsSync(path.join(ROOT, 'kit', 'renderd', 'prebuilt', 'mgu-renderd')));
 });
 
-test('asd20d-engine v0.5.3 systemd units, drop-ins, component.json, postInstall, fw helper, and ELF ABI compatibility for MGU', () => {
+test('asd20d-engine v0.5.4 systemd units, drop-ins, component.json, postInstall, fw helper, and ELF ABI compatibility for MGU', () => {
     const { execFileSync } = require('child_process');
     const prebuiltDir = path.join(ROOT, 'native', 'asd20d-engine', 'prebuilt');
     const svc = fs.readFileSync(path.join(prebuiltDir, 'asd20d-engine.service'), 'utf8');
@@ -924,7 +937,7 @@ test('asd20d-engine v0.5.3 systemd units, drop-ins, component.json, postInstall,
     assert.ok(bootSvc.includes('ExecStart=-/usr/bin/node /var/opt/asd20d-engine/current/asd20d-smartx-boot.js prepare'));
 
     const comp = JSON.parse(fs.readFileSync(path.join(prebuiltDir, 'component.json'), 'utf8'));
-    assert.equal(comp.version, '0.5.3');
+    assert.equal(comp.version, '0.5.4');
     assert.notEqual(comp.keepRunning, true, 'component.json must not set keepRunning: true');
     assert.ok(Array.isArray(comp.postInstall) && comp.postInstall.includes('asd20d-engine-postinstall.sh'));
     for (const reqFile of ['asd20d-engine', 'libasd20d_smartx_plugin.so', 'asd20d-smartx-boot.js', 'mgu-lowlat-patch.js', 'asd20d-fw.sh']) {
@@ -1567,7 +1580,7 @@ test('asd20d-smartx-boot.js prepare/confirm, SHM pre-init, isolated plugins dir,
 
         // 1. Happy path prepare()
         const st1 = boot.prepare(makeOpts());
-        assert.equal(st1.version, '0.5.3');
+        assert.equal(st1.version, '0.5.4');
         assert.equal(st1.armed, true);
         assert.equal(st1.reason, 'armed');
         assert.equal(st1.lowlatApplied, true);
@@ -1757,7 +1770,7 @@ test('readSmartxShmSnapshot() and main.js merge live 256-byte SHM diagnostics in
         buf.write('mgu.mixer', 156, 'utf8');
         buf.write('MGU_GW_1_SINK_CF_48_MULTICHANNEL_mix', 188, 'utf8');
         fs.writeFileSync(shmFile, buf);
-        fs.writeFileSync(statusFile, JSON.stringify({ version: '0.5.3', armed: true, pluginLoaded: true, confirmed: true }));
+        fs.writeFileSync(statusFile, JSON.stringify({ version: '0.5.4', armed: true, pluginLoaded: true, confirmed: true }));
 
         const snap = boot.readSmartxShmSnapshot(shmFile, fs);
         assert.equal(snap.valid, true);
@@ -1805,7 +1818,7 @@ test('readSmartxShmSnapshot() and main.js merge live 256-byte SHM diagnostics in
             );
             assert.ok(typeof capturedGetSmartx === 'function');
             const merged = JSON.parse(capturedGetSmartx());
-            assert.equal(merged.version, '0.5.3');
+            assert.equal(merged.version, '0.5.4');
             assert.equal(merged.shm.valid, true);
             assert.equal(merged.shm.stat.mixedBlocks, 42);
             assert.equal(merged.shm.stat.diagFlags, 0xc3);

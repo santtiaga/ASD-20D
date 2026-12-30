@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-#define ASD20D_VERSION "0.5.3"
+#define ASD20D_VERSION "0.5.4"
 #define ASD20D_SOCKET_PATH "/run/asd20d/engine.sock"
 #define ASD20D_CARPLAY_MIX_SOCK "/run/mgu-equalizer-dsp/mix.sock"
 
@@ -68,7 +68,8 @@ enum AsdDeltaPhase {
 #define ASD_FLAG2_PEDAL_FRESH 1u
 #define ASD_FLAG2_BOOST_FRESH 2u
 #define ASD_FLAG2_LOGIC7      4u
-#define ASD_FLAG2_AUTO_MODE   8u
+#define ASD_FLAG2_AUTO_MODE     8u
+#define ASD_FLAG2_STRAIGHT_PIPE 16u
 
 #define ASD_PEDAL_UNAVAIL 255u
 #define ASD_BOOST_UNAVAIL 255u

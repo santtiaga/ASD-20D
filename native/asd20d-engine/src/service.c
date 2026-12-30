@@ -256,6 +256,7 @@ static int load_alsa(void) {
 
 static void apply_ask_to_dsp(AsdDsp *dsp, const AsdAsk *a, uint32_t flags) {
     AsdParams p;
+    memset(&p, 0, sizeof(p));
     p.preset = (a->preset < ASD_PRESET_COUNT) ? a->preset : 0;
     p.volume = ((float)a->volume / 100.0f) * MAX_GAIN_CAP;
     p.hump_gain = (float)a->hump_pct / 100.0f;
@@ -268,6 +269,7 @@ static void apply_ask_to_dsp(AsdDsp *dsp, const AsdAsk *a, uint32_t flags) {
     p.max_torque_nm = (a->max_torque_nm >= 100.0f) ? a->max_torque_nm : 400.0f;
     p.logic7_matrix = (a->flags2 & ASD_FLAG2_LOGIC7) ? 1u : 0u;
     p.auto_drive_mode = (a->flags2 & ASD_FLAG2_AUTO_MODE) ? 1u : 0u;
+    p.straight_pipe = (a->flags2 & ASD_FLAG2_STRAIGHT_PIPE) ? 1u : 0u;
     p.on = a->on ? 1u : 0u;
     asd_dsp_set_params(dsp, &p);
 

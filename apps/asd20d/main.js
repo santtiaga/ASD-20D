@@ -1,7 +1,7 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// ASD 20d v0.5.3 — iDrive 7 OAP app with MGU22 (ID8) 60 fps UI for BMW
-// G31/G30 LCI 520d (B47D20 MHEV + ZF 8HP + SA688 Harman Kardon).
+// ASD 20d v0.5.4 — iDrive 7 OAP app with MGU22 (ID8) 60 fps UI for BMW
+// G31/G30 LCI 520d (B47D20TÜ1 MHEV + ZF 8HP + SA688 Harman Kardon).
 // Strict Node 8 / ES2017 compatible.
 var clientMod = require('./client');
 var routeMod = require('./route');
@@ -26,21 +26,21 @@ function computeDemoTelemetry(tSec) {
     if (t < 1.0) return { rpm: 820, torque: 18, speed: 0, pedal: 0, boost: 0.05, gear: 0 };
     if (t < 3.0) {
         var u1 = (t - 1.0) / 2.0;
-        return { rpm: 1200 + u1 * 3100, torque: 365, speed: u1 * 44, pedal: 88, boost: 0.45 + u1 * 1.35, gear: 1 };
+        return { rpm: 1200 + u1 * 3100, torque: 460 + 65 * (1 - Math.abs(u1 - 0.38)), speed: u1 * 44, pedal: 88, boost: 0.45 + u1 * 1.70, gear: 1 };
     }
-    if (t < 3.16) return { rpm: 3200, torque: 20, speed: 45, pedal: 85, boost: 0.85, gear: 2 };
+    if (t < 3.16) return { rpm: 3200, torque: 20, speed: 45, pedal: 85, boost: 1.10, gear: 2 };
     if (t < 5.3) {
         var u2 = (t - 3.16) / 2.14;
-        return { rpm: 2650 + u2 * 1850, torque: 395, speed: 46 + u2 * 42, pedal: 95, boost: 1.25 + u2 * 0.65, gear: 2 };
+        return { rpm: 2650 + u2 * 1850, torque: 525 - u2 * 115, speed: 46 + u2 * 42, pedal: 95, boost: 1.50 + u2 * 0.72, gear: 2 };
     }
-    if (t < 5.46) return { rpm: 3400, torque: 15, speed: 89, pedal: 90, boost: 0.90, gear: 3 };
+    if (t < 5.46) return { rpm: 3400, torque: 15, speed: 89, pedal: 90, boost: 1.15, gear: 3 };
     if (t < 7.2) {
         var u3 = (t - 5.46) / 1.74;
-        return { rpm: 2950 + u3 * 1250, torque: 375, speed: 90 + u3 * 36, pedal: 92, boost: 1.35 + u3 * 0.55, gear: 3 };
+        return { rpm: 2950 + u3 * 1250, torque: 505 - u3 * 85, speed: 90 + u3 * 36, pedal: 92, boost: 1.62 + u3 * 0.60, gear: 3 };
     }
     if (t < 9.2) {
         var u4 = (t - 7.2) / 2.0;
-        return { rpm: 4200 - u4 * 2200, torque: -25, speed: 126 - u4 * 22, pedal: 0, boost: 0.35 * (1 - u4), gear: 4 };
+        return { rpm: 4200 - u4 * 2200, torque: -25, speed: 126 - u4 * 22, pedal: 0, boost: 0.40 * (1 - u4), gear: 4 };
     }
     if (t < 10.8) return { rpm: 0, torque: 0, speed: 96, pedal: 0, boost: 0, gear: 4 };
     return { rpm: 850, torque: 22, speed: 90, pedal: 2, boost: 0.05, gear: 4 };
@@ -320,13 +320,13 @@ function createController(ctx, deps) {
             try { xmlLines = audioProbeMod.readMediaConfigSnippets(null, probePathHelper); } catch (e) {}
             var sxStatus = getSmartxStatusJson();
             var parts = [];
-            parts.push('=== ASD-20D v0.5.3 DIAGNOSTIC BUNDLE ===');
+            parts.push('=== ASD-20D v0.5.4 DIAGNOSTIC BUNDLE ===');
             parts.push('at: ' + new Date().toISOString());
             parts.push('outputMode: ' + activeOutputMode() + ' (' + (uiMgu22.OUTPUT_SHORT[activeOutputMode()] || '?') + ')');
             parts.push('engineConnected: ' + engine.connected + ' err=' + (engine.lastError || ''));
             parts.push('routeState: ' + route.state + ' why=' + (route.why || ''));
             parts.push('activeSources: ' + (route.lastActiveOther || ''));
-            parts.push('soundOn: ' + soundOn + ' pingCh: ' + pingCh + '/' + maxPingCh() + ' vol: ' + numSetting(settings, 'volume', 55));
+            parts.push('soundOn: ' + soundOn + ' straightPipe: ' + boolSetting(settings, 'straight_pipe', false) + ' pingCh: ' + pingCh + '/' + maxPingCh() + ' vol: ' + numSetting(settings, 'volume', 55));
             parts.push('engineStats: ' + (lastEngine ? JSON.stringify(lastEngine) : 'null'));
             parts.push('');
             parts.push('=== SMARTX PLUGIN & BOOT STATUS (/run/asd20d-smartx/status.json) ===');
@@ -401,6 +401,7 @@ function createController(ctx, deps) {
         }
         if (boolSetting(settings, 'logic7_matrix', true)) f2 |= clientMod.FLAG2_LOGIC7;
         if (boolSetting(settings, 'auto_drive_mode', true)) f2 |= clientMod.FLAG2_AUTO_MODE;
+        if (boolSetting(settings, 'straight_pipe', false)) f2 |= clientMod.FLAG2_STRAIGHT_PIPE;
 
         var muteReason = (demo || pingCh > 0) ? '' : isMutedByCar();
         var wantOn = (soundOn || demo || pingCh > 0) && !muteReason;
@@ -408,7 +409,7 @@ function createController(ctx, deps) {
         return {
             rpm: rpm,
             torqueNm: tq,
-            maxTorqueNm: numSetting(settings, 'max_torque', 400),
+            maxTorqueNm: numSetting(settings, 'max_torque', 528),
             speedKmh: spd,
             dtS: dtRpmS || 0.05,
             dtTorqueS: dtTorqueS || 0,
@@ -580,6 +581,8 @@ function createController(ctx, deps) {
             highReleaseMs: numSetting(settings, 'high_release', 50),
             logic7: boolSetting(settings, 'logic7_matrix', true),
             autoDriveMode: boolSetting(settings, 'auto_drive_mode', true),
+            straightPipe: boolSetting(settings, 'straight_pipe', false),
+            maxTorqueNm: numSetting(settings, 'max_torque', 528),
             engine: eng,
             engineConnected: engine.connected,
             engineError: engine.lastError,
@@ -700,6 +703,11 @@ function createController(ctx, deps) {
             pushTelemetry(0, 0);
             return render();
         },
+        toggleStraightPipe: function () {
+            settings.set('straight_pipe', !boolSetting(settings, 'straight_pipe', false));
+            pushTelemetry(0, 0);
+            return render();
+        },
         cycleBloom: function () { return cycleArray('high_attack', BLOOM_STEPS); },
         cycleCut: function () { return cycleArray('high_release', CUT_STEPS); },
         refreshRoute: function () {
@@ -766,6 +774,8 @@ function createController(ctx, deps) {
             settings.set('turbo_right_pct', 35);
             settings.set('logic7_matrix', true);
             settings.set('auto_drive_mode', true);
+            settings.set('straight_pipe', false);
+            settings.set('max_torque', 528);
             settings.set('high_attack', 300);
             settings.set('high_release', 50);
             pushTelemetry(0, 0);

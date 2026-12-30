@@ -34,6 +34,7 @@ const FLAG2_PEDAL_FRESH = 1;
 const FLAG2_BOOST_FRESH = 2;
 const FLAG2_LOGIC7 = 4;
 const FLAG2_AUTO_MODE = 8;
+const FLAG2_STRAIGHT_PIPE = 16;
 
 const PEDAL_UNAVAIL = 255;
 const BOOST_UNAVAIL = 255;
@@ -73,6 +74,7 @@ function packAsk(a) {
         if (a.boostFresh) flags2 |= FLAG2_BOOST_FRESH;
         if (a.logic7 !== false) flags2 |= FLAG2_LOGIC7;
         if (a.autoDriveMode !== false) flags2 |= FLAG2_AUTO_MODE;
+        if (a.straightPipe) flags2 |= FLAG2_STRAIGHT_PIPE;
     }
 
     buf.writeUInt32LE(ASK_MAGIC, 0);
@@ -237,6 +239,7 @@ module.exports = {
     FLAG2_BOOST_FRESH: FLAG2_BOOST_FRESH,
     FLAG2_LOGIC7: FLAG2_LOGIC7,
     FLAG2_AUTO_MODE: FLAG2_AUTO_MODE,
+    FLAG2_STRAIGHT_PIPE: FLAG2_STRAIGHT_PIPE,
     PEDAL_UNAVAIL: PEDAL_UNAVAIL,
     BOOST_UNAVAIL: BOOST_UNAVAIL,
     GEAR_UNKNOWN: GEAR_UNKNOWN

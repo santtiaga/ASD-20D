@@ -489,6 +489,108 @@ static void test_delta_req_vs_actual(void) {
           dsp.tel.delta_phase, dsp.flutter_env, dsp.shift_thump_env);
 }
 
+static void test_straight_pipe_and_clean_decay(void) {
+    AsdDsp dsp_st, dsp_sp;
+    asd_dsp_init(&dsp_st);
+    asd_dsp_init(&dsp_sp);
+    AsdParams p = dsp_st.params;
+    p.preset = ASD_PRESET_B57_DEEP;
+    p.volume = 0.65f;
+    p.max_torque_nm = 528.0f;
+    p.auto_drive_mode = 0u;
+    p.logic7_matrix = 1u;
+    p.on = 1u;
+    p.straight_pipe = 0u;
+    asd_dsp_set_params(&dsp_st, &p);
+    p.straight_pipe = 1u;
+    asd_dsp_set_params(&dsp_sp, &p);
+
+    int16_t s51_st[ASD20D_BLOCK_48K * 6u];
+    int16_t s51_sp[ASD20D_BLOCK_48K * 6u];
+    for (int i = 0; i < 200; ++i) {
+        asd_dsp_feed(&dsp_st, 2400.0f, 500.0f, 80.0f, 0.00533f);
+        asd_dsp_feed_predictive(&dsp_st, 95.0f, 0.00533f, 2.20f, 3, ASD_MODE_SPORT, 3u,
+                                ASD_FLAG2_PEDAL_FRESH | ASD_FLAG2_BOOST_FRESH);
+        asd_dsp_render_48k_51_s16(&dsp_st, s51_st, ASD20D_BLOCK_48K);
+
+        asd_dsp_feed(&dsp_sp, 2400.0f, 500.0f, 80.0f, 0.00533f);
+        asd_dsp_feed_predictive(&dsp_sp, 95.0f, 0.00533f, 2.25f, 3, ASD_MODE_SPORT, 3u,
+                                ASD_FLAG2_PEDAL_FRESH | ASD_FLAG2_BOOST_FRESH);
+        asd_dsp_render_48k_51_s16(&dsp_sp, s51_sp, ASD20D_BLOCK_48K);
+    }
+
+    double rl_st = 0.0, rr_st = 0.0;
+    double fl_sp = 0.0, fr_sp = 0.0, fc_sp = 0.0, lfe_sp = 0.0, rl_sp = 0.0, rr_sp = 0.0;
+    for (uint32_t i = 0; i < ASD20D_BLOCK_48K; ++i) {
+        double v;
+        v = s51_st[i * 6 + 4] / 32768.0; rl_st += v * v;
+        v = s51_st[i * 6 + 5] / 32768.0; rr_st += v * v;
+        v = s51_sp[i * 6 + 0] / 32768.0; fl_sp += v * v;
+        v = s51_sp[i * 6 + 1] / 32768.0; fr_sp += v * v;
+        v = s51_sp[i * 6 + 2] / 32768.0; fc_sp += v * v;
+        v = s51_sp[i * 6 + 3] / 32768.0; lfe_sp += v * v;
+        v = s51_sp[i * 6 + 4] / 32768.0; rl_sp += v * v;
+        v = s51_sp[i * 6 + 5] / 32768.0; rr_sp += v * v;
+    }
+    rl_st = sqrt(rl_st / ASD20D_BLOCK_48K);
+    rr_st = sqrt(rr_st / ASD20D_BLOCK_48K);
+    fl_sp = sqrt(fl_sp / ASD20D_BLOCK_48K);
+    fr_sp = sqrt(fr_sp / ASD20D_BLOCK_48K);
+    fc_sp = sqrt(fc_sp / ASD20D_BLOCK_48K);
+    lfe_sp = sqrt(lfe_sp / ASD20D_BLOCK_48K);
+    rl_sp = sqrt(rl_sp / ASD20D_BLOCK_48K);
+    rr_sp = sqrt(rr_sp / ASD20D_BLOCK_48K);
+
+    CHECK(rl_sp >= rl_st * 1.15 && rr_sp >= rr_st * 1.15,
+          "Straight-pipe rear boost (RL=%.4f vs %.4f, RR=%.4f vs %.4f)", rl_sp, rl_st, rr_sp, rr_st);
+    CHECK(lfe_sp > fl_sp && lfe_sp > fr_sp && fl_sp > fc_sp && fr_sp > fc_sp,
+          "Straight-pipe 5.1 balance (LFE=%.4f > FL=%.4f/FR=%.4f > FC=%.4f)", lfe_sp, fl_sp, fr_sp, fc_sp);
+
+    /* Measure pre-lift vs post-lift 700..2200 Hz whistle energy (must decay cleanly, zero piuiii spike) */
+    const uint32_t win = 2048u;
+    float *buf_pre = (float *)malloc(win * sizeof(float));
+    float *buf_post = (float *)malloc(win * sizeof(float));
+    for (uint32_t off = 0; off < win; off += ASD20D_BLOCK_48K) {
+        uint32_t n = (win - off) > ASD20D_BLOCK_48K ? ASD20D_BLOCK_48K : (win - off);
+        asd_dsp_feed(&dsp_sp, 2400.0f, 500.0f, 80.0f, (float)n / 48000.0f);
+        asd_dsp_feed_predictive(&dsp_sp, 95.0f, (float)n / 48000.0f, 2.25f, 3, ASD_MODE_SPORT, 3u,
+                                ASD_FLAG2_PEDAL_FRESH | ASD_FLAG2_BOOST_FRESH);
+        asd_dsp_render_48k(&dsp_sp, buf_pre + off, n);
+    }
+    double f0 = 2400.0 / 60.0;
+    double m15 = dft_mag(buf_pre, win, 48000.0, f0 * 1.5);
+    double hf_pre = 0.0;
+    for (int f = 2600; f <= 5000; f += 200) hf_pre += dft_mag(buf_pre, win, 48000.0, (double)f);
+    double pre_whistle = 0.0;
+    for (int f = 700; f <= 2200; f += 100) {
+        double m = dft_mag(buf_pre, win, 48000.0, (double)f);
+        if (m > pre_whistle) pre_whistle = m;
+    }
+
+    /* Abrupt throttle lift-off */
+    asd_dsp_feed(&dsp_sp, 1200.0f, 0.0f, 75.0f, 0.025f);
+    asd_dsp_feed_predictive(&dsp_sp, 0.0f, 0.025f, 0.10f, 3, ASD_MODE_SPORT, 3u,
+                            ASD_FLAG2_PEDAL_FRESH | ASD_FLAG2_BOOST_FRESH);
+    double max_post_whistle = 0.0;
+    for (int seg = 0; seg < 6; ++seg) {
+        for (uint32_t off = 0; off < win; off += ASD20D_BLOCK_48K) {
+            uint32_t n = (win - off) > ASD20D_BLOCK_48K ? ASD20D_BLOCK_48K : (win - off);
+            asd_dsp_render_48k(&dsp_sp, buf_post + off, n);
+        }
+        for (int f = 700; f <= 2200; f += 100) {
+            double m = dft_mag(buf_post, win, 48000.0, (double)f);
+            if (m > max_post_whistle) max_post_whistle = m;
+        }
+    }
+    free(buf_pre);
+    free(buf_post);
+
+    CHECK(max_post_whistle <= pre_whistle * 1.05,
+          "Straight-pipe lift-off clean decay (maxPostW=%.5f <= preW=%.5f)", max_post_whistle, pre_whistle);
+    CHECK((hf_pre / (m15 + 1e-9)) < 0.05,
+          "Straight-pipe low HF hiss (>2.6 kHz sum / 1.5x = %.4f < 0.05)", hf_pre / (m15 + 1e-9));
+}
+
 int main(void) {
     test_math();
     test_harmonics_b57_deep();
@@ -496,6 +598,7 @@ int main(void) {
     test_independent_rpm_torque_and_predictive();
     test_delta_req_vs_actual();
     test_spatial_stems_and_51();
+    test_straight_pipe_and_clean_decay();
     test_mhev_stale_limiter_fuzz();
     test_cpu_bench();
     printf("\nSUMMARY: %s (%d failure(s))\n", g_failures ? "FAILED" : "ALL PASSED", g_failures);

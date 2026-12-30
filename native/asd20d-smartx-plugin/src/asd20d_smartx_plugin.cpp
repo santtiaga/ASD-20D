@@ -331,6 +331,7 @@ public:
         uint8_t pingCh = 0;
         if (haveAsk && !stale) {
             AsdParams p;
+            std::memset(&p, 0, sizeof(p));
             p.preset = ask.preset < ASD_PRESET_COUNT ? ask.preset : 0u;
             float vol = static_cast<float>(ask.volume) * 0.01f;
             if (vol > g_cfg.maxMixGain) vol = g_cfg.maxMixGain;
@@ -345,6 +346,7 @@ public:
             p.max_torque_nm = ask.max_torque_nm;
             p.logic7_matrix = (ask.flags2 & ASD_FLAG2_LOGIC7) ? 1u : 0u;
             p.auto_drive_mode = (ask.flags2 & ASD_FLAG2_AUTO_MODE) ? 1u : 0u;
+            p.straight_pipe = (ask.flags2 & ASD_FLAG2_STRAIGHT_PIPE) ? 1u : 0u;
             p.on = (ask.on && ask.output_mode == ASD_OUT_SMARTX_PLUGIN) ? 1u : 0u;
             if (p.on) mDiagFlags |= ASD_SHM_DIAG_ASK_ON;
             asd_dsp_set_params(&mDsp, &p);

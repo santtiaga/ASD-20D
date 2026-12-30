@@ -24,7 +24,7 @@ var childProcess = require('child_process');
 var fs = require('fs');
 var path = require('path');
 
-var VERSION = '0.5.3';
+var VERSION = '0.5.4';
 
 var SHM_SIZE = 256;
 var SHM_MAGIC = 0x58534441; // "ADSX" LE

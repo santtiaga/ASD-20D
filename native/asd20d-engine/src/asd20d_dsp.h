@@ -25,6 +25,7 @@
 #define ASD_RF_DELAY_MAX  512 /* power of two ring (~10.67 ms @ 48 kHz) */
 #define ASD_RD_DELAY_SMP  240u /* 5.0 ms rear-door distance match */
 #define ASD_RF_DELAY_SMP  384u /* 8.0 ms roof/D-pillar Haas depth */
+#define ASD_WG_MAX        512u /* power-of-two ring (~10.67 ms @ 48 kHz) for stereo pipe waveguide */
 
 typedef struct AsdBiquad {
     float b0, b1, b2, a1, a2;
@@ -77,6 +78,7 @@ typedef struct AsdParams {
     float   max_torque_nm;    /* 100 .. 1200 */
     uint8_t logic7_matrix;    /* 0=plain stereo, 1=Logic 7 difference steering */
     uint8_t auto_drive_mode;  /* 0=manual, 1=scale by BMW drive mode */
+    uint8_t straight_pipe;    /* 0=stock DPF+muffler, 1=downpipe DPF OFF + straight pipe */
     uint8_t on;
 } AsdParams;
 
@@ -110,7 +112,7 @@ typedef struct AsdDsp {
     AsdParams    params;
     AsdTelemetry tel;
     double       crank_phase;     /* 0 .. 4*pi (720 deg 4-stroke cycle) */
-    double       turbo_phase;     /* 0 .. 2*pi VTG turbo whistle oscillator */
+    double       turbo_phase;     /* 0 .. 2*pi (kept for ABI layout compatibility) */
     float        env_master;
     float        env_b1;
     float        env_b2;
@@ -125,24 +127,40 @@ typedef struct AsdDsp {
     float        smooth_rpm;
     float        smooth_load;
     float        smooth_boost;
+    float        smooth_sp;       /* 0..1 smooth crossfade for straight_pipe */
     float        b1_lpf_fc;
     float        b2_lpf_fc;
     float        turbo_hz;
+    /* 3-pole Paul Kellet pink noise state */
+    float        pk0, pk1, pk2;
+    /* Slow organic LFO phases & 2-pole random RPM drift */
+    float        wander_ph1, wander_ph2, drift_ph;
+    float        drift_a, drift_b;
+    /* 1-pole DC blocker after warm asymmetric saturation */
+    float        sat_dc_x, sat_dc_y;
     /* Stem 1 (underseat body) */
     AsdBiquad    b1_hpf;
     AsdBiquad    b1_lpf1;
     AsdBiquad    b1_lpf2;
-    /* Stem 2 (rear-door mid-lows, 140-420 Hz) */
+    /* Stem 2 (rear-door mid-lows, 95-345 Hz) */
     AsdBiquad    rd_hpf;
     AsdBiquad    rd_lpf;
-    /* Stem 3 (roof exhaust highs, 350-2200 Hz stereo / <=1500 Hz mono) */
+    /* Stem 3 (roof/pipe exhaust highs, 165-1050 Hz stereo / <=920 Hz mono) */
     AsdBiquad    b2_hpf;
     AsdBiquad    b2_lpf1;
     AsdBiquad    b2_lpf2;
     AsdBiquad    air_bp;
-    /* Stem 4 (right-tweeter + center turbo/intake, >=1400 Hz) */
+    /* Stationary physical exhaust/cabin formants + CR 2800 bar clatter notch */
+    AsdBiquad    form_sub;
+    AsdBiquad    form_warm;
+    AsdBiquad    form_pipe;
+    AsdBiquad    cr_notch;
+    /* Stem 4 (right-tweeter + center turbo/intake) & DPF-off BV45 VTG owl */
     AsdBiquad    intake_bp;
     AsdBiquad    turbo_hpf;
+    AsdBiquad    b01_hp_bp;
+    AsdBiquad    bv45_lp_bp;
+    AsdBiquad    owl_bp;
     /* Quadrature all-pass decorrelators for Logic 7 rear steering */
     AsdAllpass   ap_l1, ap_l2;
     AsdAllpass   ap_r1, ap_r2;
@@ -151,6 +169,10 @@ typedef struct AsdDsp {
     uint32_t     rd_pos;
     float        rf_delay[ASD_RF_DELAY_MAX];
     uint32_t     rf_pos;
+    /* Heavily-damped 3.2 m stereo straight-pipe waveguide */
+    float        wg_buf[ASD_WG_MAX];
+    uint32_t     wg_pos;
+    float        wg_damp;
     uint32_t     rng;
     /* Diagnostic meters (0..1) */
     float        last_peak;

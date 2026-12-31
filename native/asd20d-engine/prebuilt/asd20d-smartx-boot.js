@@ -25,7 +25,7 @@ var crypto = require('crypto');
 var fs = require('fs');
 var path = require('path');
 
-var VERSION = '0.5.7';
+var VERSION = '0.5.8';
 
 var SHM_SIZE = 256;
 var SHM_MAGIC = 0x58534441; // "ADSX" LE
@@ -439,7 +439,8 @@ function buildPluginConf(cfg, state) {
             confText = patcher.buildSmartxPluginConfig({
                 wrapType: 'mgu.mixer',
                 origPlugin: cfg.oemPlugin,
-                maxMixGain: gainNum
+                maxMixGain: gainNum,
+                targetInstances: '65929_mix,131465_mix'
             });
             confText = confText.replace(/^shm_path=.*$/m, 'shm_path=' + cfg.shmPath);
         }
@@ -454,6 +455,7 @@ function buildPluginConf(cfg, state) {
             'shm_path=' + cfg.shmPath,
             'mix_sample_rate=48000',
             'max_mix_gain=' + gainNum.toFixed(2),
+            'target_instances=65929_mix,131465_mix',
             ''
         ].join('\n');
     }

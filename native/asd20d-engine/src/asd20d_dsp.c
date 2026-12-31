@@ -1143,12 +1143,17 @@ void asd_dsp_mix_48k_planar_f32(AsdDsp *st, float * const *ch_ptrs, uint32_t num
         float amp = asd_clamp(st->params.volume * gain * 0.40f, 0.0f, 0.35f);
         float peak = 0.0f;
         for (uint32_t i = 0; i < frames; ++i) {
-            float gate = (*ping_clock_s < 1.0) ? 1.0f : 0.0f;
+            float gate = 0.0f;
+            if (*ping_clock_s < 1.0) {
+                if (*ping_clock_s < 0.01) gate = (float)(*ping_clock_s / 0.01);
+                else if (*ping_clock_s > 0.99) gate = (float)((1.0 - *ping_clock_s) / 0.01);
+                else gate = 1.0f;
+            }
             float s = asd_sin((float)(*ping_phase)) * amp * gate;
             float sub = asd_sin((float)(*ping_sub_phase)) * amp * gate;
             uint32_t target = (uint32_t)(ping_ch - 1u);
             if (target < num_ch && ch_ptrs[target]) {
-                float val = (ping_ch == 4u && num_ch >= 6u) ? sub : s;
+                float val = (ping_ch == 4u && num_ch >= 6u) ? (sub * 0.65f + s * 0.35f) : s;
                 ch_ptrs[target][i] = soft_limit(ch_ptrs[target][i] + val);
                 float ab = asd_fabs(val);
                 if (ab > peak) peak = ab;

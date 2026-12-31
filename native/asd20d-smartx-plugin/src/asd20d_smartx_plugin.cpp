@@ -48,7 +48,7 @@ namespace {
 
 constexpr size_t kMaxCachedStreams = 16;
 constexpr size_t kMaxChannelsPerStream = 16;
-constexpr uint64_t kStaleTimeoutNs = 500000000ull; /* 500 ms */
+constexpr uint64_t kStaleTimeoutNs = 1500000000ull; /* 1500 ms */
 
 uint64_t nowMonoNs() {
     struct timespec ts;
@@ -61,6 +61,7 @@ struct PluginConfig {
     char wrapType[64];
     char origPlugin[256];
     char shmPath[256];
+    char targetInstances[256];
     uint32_t mixSampleRate;
     float maxMixGain;
 };
@@ -115,6 +116,8 @@ void loadPluginConfig(PluginConfig* cfg) {
             std::snprintf(cfg->origPlugin, sizeof(cfg->origPlugin), "%s", val);
         } else if (std::strcmp(key, "shm_path") == 0) {
             std::snprintf(cfg->shmPath, sizeof(cfg->shmPath), "%s", val);
+        } else if (std::strcmp(key, "target_instances") == 0) {
+            std::snprintf(cfg->targetInstances, sizeof(cfg->targetInstances), "%s", val);
         } else if (std::strcmp(key, "mix_sample_rate") == 0) {
             uint32_t sr = parseUint32(val);
             if (sr >= 8000u && sr <= 192000u) cfg->mixSampleRate = sr;
@@ -140,6 +143,28 @@ static PluginConfig g_cfg;
 static OrigPluginState g_orig = { nullptr, nullptr, nullptr, nullptr, nullptr, false };
 static AsdSmartxShm* g_shm = nullptr;
 static uint32_t g_activeZones = 0;
+static uint32_t g_have6chTarget = 0;
+
+/* Zero-alloc comma-separated instance whitelist matcher (empty = allow all). */
+bool matchesTargetInstance(const char* name) {
+    if (!g_cfg.targetInstances[0]) return true;
+    if (!name || !name[0]) return false;
+    const char* p = g_cfg.targetInstances;
+    const size_t nameLen = std::strlen(name);
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == ',') ++p;
+        if (!*p) break;
+        const char* start = p;
+        while (*p && *p != ',') ++p;
+        const char* end = p;
+        while (end > start && (end[-1] == ' ' || end[-1] == '\t')) --end;
+        const size_t tokLen = static_cast<size_t>(end - start);
+        if (tokLen == nameLen && std::strncmp(start, name, nameLen) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
 
 void openShmIfNeeded() {
     if (g_shm) return;
@@ -243,7 +268,10 @@ public:
           mLastPingCh(0),
           mDiagFlags(0),
           mLastOrigRc(0),
-          mOrigInitialized(false) {
+          mOrigInitialized(false),
+          mIsTarget(wrappedType && std::strcmp(wrappedType, "asd20d.synth") == 0
+                        ? true
+                        : matchesTargetInstance(instanceName.c_str())) {
         asd_dsp_init(&mDsp);
         std::memset(mStreams, 0, sizeof(mStreams));
         std::memset(mWrappedType, 0, sizeof(mWrappedType));
@@ -251,12 +279,18 @@ public:
         std::snprintf(mWrappedType, sizeof(mWrappedType), "%s",
                       wrappedType ? wrappedType : "asd20d.synth");
         std::snprintf(mInstanceNameBuf, sizeof(mInstanceNameBuf), "%s", instanceName.c_str());
-        __atomic_add_fetch(&g_activeZones, 1u, __ATOMIC_RELAXED);
-        openShmIfNeeded();
+        if (mIsTarget) {
+            __atomic_add_fetch(&g_activeZones, 1u, __ATOMIC_RELAXED);
+            openShmIfNeeded();
+        }
     }
 
     ~AsdDirectMixCore() override {
-        __atomic_sub_fetch(&g_activeZones, 1u, __ATOMIC_RELAXED);
+        if (mIsTarget) {
+            if (__atomic_sub_fetch(&g_activeZones, 1u, __ATOMIC_RELAXED) == 0u) {
+                __atomic_store_n(&g_have6chTarget, 0u, __ATOMIC_RELAXED);
+            }
+        }
     }
 
     IasAudio::IasAudioProcessingResult reset() override {
@@ -283,15 +317,27 @@ public:
             }
             mOrigInitialized = true;
         }
+        if (!mIsTarget) {
+            return IasAudio::eIasAudioProcOK;
+        }
         cacheOutputStreams();
-        if (mSampleRate == g_cfg.mixSampleRate || !g_shm ||
-            __atomic_load_n(&g_shm->stat.plugin_mono_ns, __ATOMIC_RELAXED) == 0ull) {
+        uint32_t initCh = (mNumStreams > 0 && mStreams[0]) ? mStreams[0]->getNumberChannels() : 0u;
+        if (initCh >= 6u) {
+            __atomic_store_n(&g_have6chTarget, 1u, __ATOMIC_RELAXED);
+        }
+        if (mSampleRate == g_cfg.mixSampleRate &&
+            (initCh >= 6u || !__atomic_load_n(&g_have6chTarget, __ATOMIC_RELAXED))) {
+            publishStat(0, 0);
+        } else if (!g_shm || __atomic_load_n(&g_shm->stat.plugin_mono_ns, __ATOMIC_RELAXED) == 0ull) {
             publishStat(0, 0);
         }
         return IasAudio::eIasAudioProcOK;
     }
 
     IasAudio::IasAudioProcessingResult processChild() override {
+        if (!mIsTarget) {
+            return mOrigCore ? mOrigCore->process() : IasAudio::eIasAudioProcOK;
+        }
         mDiagFlags |= ASD_SHM_DIAG_PROC_CALLED;
         /* Safety guard: NEVER touch 24 kHz BRZ_1 handsfree/speech/mic zones
          * and NEVER overwrite 48 kHz SHM stats from a 24 kHz zone. */
@@ -305,7 +351,8 @@ public:
                 mDiagFlags |= ASD_SHM_DIAG_ORIG_DISABLED;
             } else if (rc != IasAudio::eIasAudioProcOK) {
                 mDiagFlags |= ASD_SHM_DIAG_ORIG_ERR;
-                if (mSampleRate == g_cfg.mixSampleRate) {
+                if (mSampleRate == g_cfg.mixSampleRate &&
+                    !__atomic_load_n(&g_have6chTarget, __ATOMIC_RELAXED)) {
                     publishStat(0, 0);
                 }
                 return rc;
@@ -479,11 +526,19 @@ public:
             mMixedBlocks++;
         }
 
+        if (mixedCh >= 6u || (mNumStreams > 0 && mStreams[0] && mStreams[0]->getNumberChannels() >= 6u)) {
+            __atomic_store_n(&g_have6chTarget, 1u, __ATOMIC_RELAXED);
+        }
         const uint64_t t1_ns = nowMonoNs();
         const uint32_t blockUs = (t1_ns >= t0_ns) ? static_cast<uint32_t>((t1_ns - t0_ns) / 1000ull) : 0u;
         if (blockUs > mMaxBlockUs) mMaxBlockUs = blockUs;
 
-        publishStat(mixedCh, blockUs);
+        const bool shouldPublishStat = (mixedCh >= 6u) ||
+            (mNumStreams > 0 && mStreams[0] && mStreams[0]->getNumberChannels() >= 6u) ||
+            (__atomic_load_n(&g_have6chTarget, __ATOMIC_RELAXED) == 0u);
+        if (shouldPublishStat) {
+            publishStat(mixedCh, blockUs);
+        }
         return IasAudio::eIasAudioProcOK;
     }
 
@@ -571,6 +626,7 @@ private:
     uint8_t mDiagFlags;
     uint8_t mLastOrigRc;
     bool mOrigInitialized;
+    bool mIsTarget;
     char mWrappedType[32];
     char mInstanceNameBuf[64];
     std::vector<float*> mStreamPtrs[kMaxCachedStreams];

@@ -237,7 +237,7 @@ int main(int argc, char** argv) {
                 st.diag_flags, st.last_orig_rc, st.num_streams);
 
     /* 6. Test stale SHM fade-to-silence (OEM passthrough preserved at 0.05f) */
-    asd_shm_write_ask(shm, &ask, 0u, nowNs() - 2000000000ull);
+    asd_shm_write_ask(shm, &ask, 0u, nowNs() - 2500000000ull);
     for (int b = 0; b < 200; ++b) {
         assert(mod->mCore->processChild() == IasAudio::eIasAudioProcOK);
     }
@@ -366,6 +366,69 @@ int main(int argc, char** argv) {
     freeMockStream(s1024Out);
 
     destroyFn(iface);
+
+    /* 11. Test target_instances=65929_mix,131465_mix (skip GW2 131466_mix, prefer 6ch GW1 stat) */
+    {
+        FILE* fp = std::fopen(confPath.c_str(), "w");
+        assert(fp != nullptr);
+        std::fprintf(fp,
+                     "wrap_type=mgu.mixer\norig_plugin=%s\nshm_path=%s\n"
+                     "mix_sample_rate=48000\nmax_mix_gain=0.70\n"
+                     "target_instances=65929_mix,131465_mix\n",
+                     mockOrigPath.c_str(), shmPath.c_str());
+        std::fclose(fp);
+    }
+    Ias::IasModuleInterface* ifaceTgt = createFn();
+    auto* libTgt = dynamic_cast<IasAudio::IasPluginLibrary*>(ifaceTgt);
+    assert(libTgt != nullptr);
+
+    std::vector<std::vector<float>> tIn2Data, tOut2Data, tIn6Data, tOut6Data, tInGw2Data, tOutGw2Data;
+    IasAudio::IasAudioStream* tIn2 = makeMockStream(2, 50, tIn2Data, frames1024);
+    IasAudio::IasAudioStream* tOut2 = makeMockStream(2, 51, tOut2Data, frames1024);
+    IasAudio::IasAudioStream* tIn6 = makeMockStream(2, 52, tIn6Data, frames1024);
+    IasAudio::IasAudioStream* tOut6 = makeMockStream(6, 53, tOut6Data, frames1024);
+    IasAudio::IasAudioStream* tInGw2 = makeMockStream(2, 54, tInGw2Data, frames1024);
+    IasAudio::IasAudioStream* tOutGw2 = makeMockStream(6, 55, tOutGw2Data, frames1024);
+    MockConfig cfgTgt2, cfgTgt6, cfgGw2;
+    cfgTgt2.addStreamMapping(tIn2, "in0", tOut2, "out0");
+    cfgTgt6.addStreamMapping(tIn6, "in0", tOut6, "out0");
+    cfgGw2.addStreamMapping(tInGw2, "in0", tOutGw2, "out0");
+
+    IasAudio::IasGenericAudioComp* modGw2 = libTgt->createModule(&cfgGw2, "mgu.mixer", "131466_mix");
+    IasAudio::IasGenericAudioComp* modTgt2 = libTgt->createModule(&cfgTgt2, "mgu.mixer", "65929_mix");
+    IasAudio::IasGenericAudioComp* modTgt6 = libTgt->createModule(&cfgTgt6, "mgu.mixer", "131465_mix");
+    assert(modGw2 && modTgt2 && modTgt6);
+    for (auto* m : { modGw2, modTgt2, modTgt6 }) {
+        m->mCore->mFrameLength = frames1024;
+        m->mCore->mSampleRate = 48000u;
+        assert(m->mCore->init() == IasAudio::eIasAudioProcOK);
+    }
+    ask.ping_ch = 0u;
+    for (int b = 0; b < 15; ++b) {
+        asd_shm_write_ask(shm, &ask, 31u, nowNs());
+        assert(modGw2->mCore->processChild() == IasAudio::eIasAudioProcOK);
+        assert(modTgt6->mCore->processChild() == IasAudio::eIasAudioProcOK);
+        assert(modTgt2->mCore->processChild() == IasAudio::eIasAudioProcOK);
+    }
+    assert(std::fabs(deltaRms(tOutGw2Data[3], rOemRef)) < 1e-5f); /* GW2 untouched! */
+    assert(deltaRms(tOut6Data[3], rOemRef) > 0.02f);             /* GW1 6ch mixed! */
+    assert(deltaRms(tOut2Data[0], rOemRef) > 0.01f);             /* GW1 2ch mixed! */
+    AsdSmartxStat stTgt;
+    assert(asd_shm_read_stat(shm, &stTgt));
+    assert(stTgt.active_zones == 2u);
+    assert(std::strcmp(stTgt.instance_name, "131465_mix") == 0);
+    std::printf("PASS: target_instances filter (zones=%u owner=%s gw2Delta=%.6f gw1_6LFE=%.4f gw1_2L=%.4f)\n",
+                stTgt.active_zones, stTgt.instance_name, deltaRms(tOutGw2Data[3], rOemRef),
+                deltaRms(tOut6Data[3], rOemRef), deltaRms(tOut2Data[0], rOemRef));
+
+    libTgt->destroyModule(modGw2);
+    libTgt->destroyModule(modTgt2);
+    libTgt->destroyModule(modTgt6);
+    freeMockStream(tIn2); freeMockStream(tOut2);
+    freeMockStream(tIn6); freeMockStream(tOut6);
+    freeMockStream(tInGw2); freeMockStream(tOutGw2);
+    destroyFn(ifaceTgt);
+
     ::dlclose(h);
     ::munmap(shm, sizeof(AsdSmartxShm));
     ::unlink(shmPath.c_str());

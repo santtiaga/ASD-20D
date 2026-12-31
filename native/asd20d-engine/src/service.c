@@ -1874,6 +1874,7 @@ int main(int argc, char **argv) {
     g_ask.boost_002bar = ASD_BOOST_UNAVAIL;
     g_ask.gear = ASD_GEAR_UNKNOWN;
     pthread_mutex_unlock(&g_mu);
+    double last_shm_hb_s = 0.0;
 
     for (;;) {
         struct pollfd pf[2];
@@ -1979,7 +1980,10 @@ int main(int argc, char **argv) {
             g_ask_flags |= new_flags;
             g_active_mode = rx.output_mode;
             pthread_mutex_unlock(&g_mu);
-            if (g_smartx_shm) asd_shm_write_ask(g_smartx_shm, &merged, new_flags, now_mono_ns());
+            if (g_smartx_shm) {
+                asd_shm_write_ask(g_smartx_shm, &merged, new_flags, now_mono_ns());
+                last_shm_hb_s = now_mono_s();
+            }
 
             int ping_active = (rx.ping_ch > 0u) ? 1 : 0;
             if ((int)rx.on != last_logged_on ||
@@ -2019,11 +2023,20 @@ int main(int argc, char **argv) {
         uint8_t mode;
         int want_on;
         int wake_ok;
+        AsdAsk hb_ask;
         pthread_mutex_lock(&g_mu);
         mode = g_active_mode;
         want_on = g_ask.on ? 1 : 0;
         wake_ok = (g_ask.flags2 & ASD_FLAG2_WAKE_OK) ? 1 : 0;
+        hb_ask = g_ask;
         pthread_mutex_unlock(&g_mu);
+
+        /* Native 100 ms SHM keep-alive while client is connected and audio is on
+         * (flags=0 refreshes ask_mono_ns without faking fresh RPM/torque). */
+        if (client >= 0 && g_smartx_shm && want_on && (now - last_shm_hb_s) >= 0.10) {
+            asd_shm_write_ask(g_smartx_shm, &hb_ask, 0u, now_mono_ns());
+            last_shm_hb_s = now;
+        }
 
         static double mode5_want_since = 0.0;
         if (mode == ASD_OUT_SMARTX_PLUGIN && want_on) {

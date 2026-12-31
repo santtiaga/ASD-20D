@@ -338,7 +338,8 @@ public:
         if (!mIsTarget) {
             return mOrigCore ? mOrigCore->process() : IasAudio::eIasAudioProcOK;
         }
-        mDiagFlags |= ASD_SHM_DIAG_PROC_CALLED;
+        /* Diagnostic flags describe this block only; never carry MIXED_ANY forward. */
+        mDiagFlags = ASD_SHM_DIAG_PROC_CALLED;
         /* Safety guard: NEVER touch 24 kHz BRZ_1 handsfree/speech/mic zones
          * and NEVER overwrite 48 kHz SHM stats from a 24 kHz zone. */
         IasAudio::IasAudioProcessingResult rc = IasAudio::eIasAudioProcOK;
@@ -489,7 +490,7 @@ public:
                 uint32_t nCh = simple->getNumberChannels();
                 if (nCh == 0 || nCh > kMaxChannelsPerStream) continue;
 
-                float* chBufs[kMaxChannelsPerStream];
+                float* chBufs[kMaxChannelsPerStream] = {};
                 uint32_t validCh = 0;
                 if (simple->mAudioBuffers.size() == nCh) {
                     for (uint32_t c = 0; c < nCh; ++c) {
@@ -497,11 +498,14 @@ public:
                         if (chBufs[c]) validCh++;
                     }
                 }
-                if (validCh == 0 && mStreamPtrs[i].size() == nCh) {
+                /* A partially populated mAudioBuffers vector is not authoritative:
+                 * retry the SmartX accessor so missing channel pointers are recovered. */
+                if (validCh != nCh && mStreamPtrs[i].size() == nCh) {
                     std::fill(mStreamPtrs[i].begin(), mStreamPtrs[i].end(), nullptr);
                     uint32_t stride = 0;
                     uint32_t gRc = simple->getAudioDataPointers(mStreamPtrs[i], &stride);
                     if (gRc == 0) {
+                        validCh = 0;
                         for (uint32_t c = 0; c < nCh; ++c) {
                             chBufs[c] = mStreamPtrs[i][c];
                             if (chBufs[c]) validCh++;

@@ -905,7 +905,8 @@ test('mgu-repo.json v0.5.6 schema: 1 integrity, app v0.5.6, engine v0.5.6, on-ca
     const appComp = repo.components.find((c) => c.id === 'asd20d');
     assert.ok(engineComp && appComp);
     assert.equal(engineComp.version, '0.5.6');
-    assert.equal(appComp.requires['mgu-deploy'], '0.6.1');
+    assert.equal(engineComp.requires['mgu-deploy'], '0.7.0');
+    assert.equal(appComp.requires['mgu-deploy'], '0.7.0');
     assert.equal(appComp.requires['asd20d-engine'], '0.5.6');
     assert.equal(appComp.requires['idrive7-renderd'], '2.1.19');
     assert.equal(appComp.requires['mgu-inputgate'], '1.1.0');
@@ -939,8 +940,18 @@ test('asd20d-engine v0.5.6 systemd units, drop-ins, component.json, postInstall,
 
     const comp = JSON.parse(fs.readFileSync(path.join(prebuiltDir, 'component.json'), 'utf8'));
     assert.equal(comp.version, '0.5.6');
+    assert.equal(comp.requires['mgu-deploy'], '0.7.0');
+    assert.deepEqual(comp.activate, ['node', 'asd20d-smartx-boot.js', 'activate']);
+    assert.deepEqual(comp.deactivate, ['node', 'asd20d-smartx-boot.js', 'deactivate']);
     assert.notEqual(comp.keepRunning, true, 'component.json must not set keepRunning: true');
     assert.ok(Array.isArray(comp.postInstall) && comp.postInstall.includes('asd20d-engine-postinstall.sh'));
+    const actOut = execFileSync(process.execPath, [path.join(ROOT, 'native', 'asd20d-engine', 'systemd', 'asd20d-smartx-boot.js'), 'activate'], { encoding: 'utf8' });
+    const actLines = actOut.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    const actJson = JSON.parse(actLines[actLines.length - 1]);
+    assert.equal(typeof actJson.reboot, 'string');
+    assert.ok(actJson.reboot.length > 0);
+    assert.equal(typeof actJson.status, 'string');
+    assert.ok(actJson.status.length > 0);
     for (const reqFile of ['asd20d-engine', 'libasd20d_smartx_plugin.so', 'asd20d-smartx-boot.js', 'mgu-lowlat-patch.js', 'asd20d-fw.sh']) {
         assert.ok(Array.isArray(comp.files) && comp.files.some((f) => f.path === reqFile), `component.json missing file ${reqFile}`);
     }
@@ -1750,6 +1761,33 @@ test('asd20d-smartx-boot.js prepare/confirm, SHM pre-init, isolated plugins dir,
         assert.equal(boot.disarm(makeOpts()).disarmed, true);
         assert.equal(fs.existsSync(path.join(runDir, 'alsaroutingadapters.env')), false);
         assert.equal(boot.setDisabled('user_off', makeOpts()).enabled, false);
+
+        // 9. mgu-deploy >= 0.7.0 activate() and deactivate() hooks
+        const actRes = boot.activate(makeOpts());
+        assert.equal(typeof actRes.reboot, 'string');
+        assert.ok(actRes.reboot.length > 0);
+        assert.equal(typeof actRes.status, 'string');
+        assert.ok(actRes.status.length > 0);
+
+        boot.setEnabled('off', makeOpts());
+        boot.prepare(makeOpts());
+        const shmActive = fs.readFileSync(shmPath);
+        shmActive.writeUInt8(1, 56); // ask.on = 1
+        fs.writeFileSync(shmPath, shmActive);
+        const deactMapped = boot.deactivate(makeOpts());
+        assert.equal(typeof deactMapped.reboot, 'string');
+        assert.ok(deactMapped.reboot.length > 0);
+        assert.equal(fs.readFileSync(shmPath).readUInt8(56), 0, 'deactivate must zero ask.on');
+        assert.equal(fs.existsSync(path.join(runDir, 'alsaroutingadapters.env')), false, 'deactivate must disarm env files');
+
+        const deactStock = boot.deactivate(makeOpts({
+            runDir: path.join(tmp, 'empty-run'),
+            shmPath: path.join(tmp, 'missing-shm'),
+            systemctlShow: () => ({ ActiveState: 'active', SubState: 'running', NRestarts: 0, MainPID: 99999 })
+        }));
+        assert.equal(deactStock.reboot, undefined);
+        assert.equal(typeof deactStock.status, 'string');
+        assert.ok(deactStock.status.length > 0);
     } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
     }

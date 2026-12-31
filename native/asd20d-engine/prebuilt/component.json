@@ -10,7 +10,7 @@
   "optional": false,
   "uninstallable": true,
   "requires": {
-    "mgu-deploy": "0.6.1"
+    "mgu-deploy": "0.7.0"
   },
   "files": [
     { "path": "asd20d-engine", "mode": "0755" },
@@ -39,6 +39,16 @@
   ],
   "restart": [
     "asd20d-engine.service"
+  ],
+  "activate": [
+    "node",
+    "asd20d-smartx-boot.js",
+    "activate"
+  ],
+  "deactivate": [
+    "node",
+    "asd20d-smartx-boot.js",
+    "deactivate"
   ],
   "postInstall": [
     "asd20d-engine-postinstall.sh"

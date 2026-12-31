@@ -1081,6 +1081,53 @@ function restoreIfRequested(opts) {
     return { requested: true, result: result };
 }
 
+function activate(opts) {
+    resolveOpts(opts);
+    return {
+        reboot: 'Restart MGU to apply ASD-20D SmartX audio plugin and routing config',
+        status: 'asd20d-engine ' + VERSION + ' ready; MGU restart required'
+    };
+}
+
+function deactivate(opts) {
+    var cfg = resolveOpts(opts);
+    var f = cfg.fsMod;
+    try {
+        if (f.existsSync(cfg.shmPath)) {
+            zeroShmAskOn(cfg.shmPath, f);
+        }
+    } catch (e) {}
+    try {
+        disarmRuntime(cfg.runDir, f);
+    } catch (e2) {}
+
+    var loaded = false;
+    try {
+        var alsaState = cfg.systemctlShow('alsaroutingadapters.service');
+        if (alsaState && alsaState.MainPID > 0 && isPluginMapped(alsaState.MainPID, cfg.procDir, f)) {
+            loaded = true;
+        }
+    } catch (e3) {}
+    if (!loaded) {
+        try {
+            var st = loadStatus(cfg.runDir, f);
+            if (st && st.pluginLoaded === true) {
+                loaded = true;
+            }
+        } catch (e4) {}
+    }
+
+    if (loaded) {
+        return {
+            reboot: 'Restart MGU to unload ASD-20D SmartX audio plugin',
+            status: 'asd20d-engine disarmed; MGU restart required'
+        };
+    }
+    return {
+        status: 'asd20d-engine already inactive'
+    };
+}
+
 function getStatus(opts) {
     var cfg = resolveOpts(opts);
     return {
@@ -1091,6 +1138,14 @@ function getStatus(opts) {
 
 function runCli(argv) {
     var cmd = argv[2] || 'status';
+    if (cmd === 'activate') {
+        console.log(JSON.stringify(activate()));
+        return 0;
+    }
+    if (cmd === 'deactivate') {
+        console.log(JSON.stringify(deactivate()));
+        return 0;
+    }
     if (cmd === 'prepare') {
         try {
             var prepRes = prepare();
@@ -1139,7 +1194,7 @@ function runCli(argv) {
         console.log(JSON.stringify(disarm(), null, 2));
         return 0;
     }
-    console.error('Usage: asd20d-smartx-boot.js <prepare|confirm|status|enable [fast|ultra|off]|disable|disarm|restore|restore-if-requested>');
+    console.error('Usage: asd20d-smartx-boot.js <activate|deactivate|prepare|confirm|status|enable [fast|ultra|off]|disable|disarm|restore|restore-if-requested>');
     return 1;
 }
 
@@ -1161,6 +1216,8 @@ module.exports = {
     readSmartxShmSnapshot: readSmartxShmSnapshot,
     disarmRuntime: disarmRuntime,
     parseSystemctlShow: parseSystemctlShow,
+    activate: activate,
+    deactivate: deactivate,
     prepare: prepare,
     confirm: confirm,
     setEnabled: setEnabled,

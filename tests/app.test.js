@@ -895,19 +895,19 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     }
 });
 
-test('mgu-repo.json v0.5.6 schema: 1 integrity, app v0.5.6, engine v0.5.6, on-car oap-sdk build, and renderd tools', () => {
+test('mgu-repo.json v0.5.7 schema: 1 integrity, app v0.5.7, engine v0.5.7, on-car oap-sdk build, and renderd tools', () => {
     const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
     const appJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
     assert.equal(repo.schema, 1);
-    assert.equal(appJson.version, '0.5.6');
-    assert.equal(appJson.requires['asd20d-engine'], '0.5.6');
+    assert.equal(appJson.version, '0.5.7');
+    assert.equal(appJson.requires['asd20d-engine'], '0.5.7');
     const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
     const appComp = repo.components.find((c) => c.id === 'asd20d');
     assert.ok(engineComp && appComp);
-    assert.equal(engineComp.version, '0.5.6');
+    assert.equal(engineComp.version, '0.5.7');
     assert.equal(engineComp.requires['mgu-deploy'], '0.7.0');
     assert.equal(appComp.requires['mgu-deploy'], '0.7.0');
-    assert.equal(appComp.requires['asd20d-engine'], '0.5.6');
+    assert.equal(appComp.requires['asd20d-engine'], '0.5.7');
     assert.equal(appComp.requires['idrive7-renderd'], '2.1.19');
     assert.equal(appComp.requires['mgu-inputgate'], '1.1.0');
     assert.equal(appComp.build.python, 'kit/tools/build.py');
@@ -918,7 +918,7 @@ test('mgu-repo.json v0.5.6 schema: 1 integrity, app v0.5.6, engine v0.5.6, on-ca
     assert.ok(fs.existsSync(path.join(ROOT, 'kit', 'renderd', 'prebuilt', 'mgu-renderd')));
 });
 
-test('asd20d-engine v0.5.6 systemd units, drop-ins, component.json, postInstall, fw helper, and ELF ABI compatibility for MGU', () => {
+test('asd20d-engine v0.5.7 systemd units, drop-ins, component.json, postInstall, fw helper, and ELF ABI compatibility for MGU', () => {
     const { execFileSync } = require('child_process');
     const prebuiltDir = path.join(ROOT, 'native', 'asd20d-engine', 'prebuilt');
     const svc = fs.readFileSync(path.join(prebuiltDir, 'asd20d-engine.service'), 'utf8');
@@ -939,7 +939,7 @@ test('asd20d-engine v0.5.6 systemd units, drop-ins, component.json, postInstall,
     assert.ok(bootSvc.includes('ExecStart=-/usr/bin/node /var/opt/asd20d-engine/current/asd20d-smartx-boot.js prepare'));
 
     const comp = JSON.parse(fs.readFileSync(path.join(prebuiltDir, 'component.json'), 'utf8'));
-    assert.equal(comp.version, '0.5.6');
+    assert.equal(comp.version, '0.5.7');
     assert.equal(comp.requires['mgu-deploy'], '0.7.0');
     assert.deepEqual(comp.activate, ['node', 'asd20d-smartx-boot.js', 'activate']);
     assert.deepEqual(comp.deactivate, ['node', 'asd20d-smartx-boot.js', 'deactivate']);
@@ -1592,7 +1592,7 @@ test('asd20d-smartx-boot.js prepare/confirm, SHM pre-init, isolated plugins dir,
 
         // 1. Happy path prepare() defaults to stock 1024x3 (lowlatProfile: 'off')
         const st1 = boot.prepare(makeOpts());
-        assert.equal(st1.version, '0.5.6');
+        assert.equal(st1.version, '0.5.7');
         assert.equal(st1.armed, true);
         assert.equal(st1.reason, 'armed');
         assert.equal(st1.lowlatProfile, 'off');
@@ -1688,7 +1688,7 @@ test('asd20d-smartx-boot.js prepare/confirm, SHM pre-init, isolated plugins dir,
         assert.equal(stManual.enabled, false);
         assert.equal(stManual.reason, 'manual_disable');
 
-        // 3c. Explicit enable('fast') on v0.5.6 still applies lowlat tmpfs patching; switching back to 'off' cleans up stale files
+        // 3c. Explicit enable('fast') on v0.5.7 still applies lowlat tmpfs patching; switching back to 'off' cleans up stale files
         boot.setEnabled('fast', makeOpts());
         fs.writeFileSync(bootIdFile, 'boot-explicit-fast\n');
         const stFast = boot.prepare(makeOpts());
@@ -1788,6 +1788,54 @@ test('asd20d-smartx-boot.js prepare/confirm, SHM pre-init, isolated plugins dir,
         assert.equal(deactStock.reboot, undefined);
         assert.equal(typeof deactStock.status, 'string');
         assert.ok(deactStock.status.length > 0);
+
+        // 10. Regression (asd20d-diag_15.txt): pre-reboot confirm() must NOT stamp 0.5.7 onto old 0.5.6 state,
+        // and BOTH prepare() and activate() migrate lowlatProfile:'fast' -> 'off' when lowlatMigratedToOff is missing.
+        fs.writeFileSync(stateFile, JSON.stringify({
+            version: '0.5.6',
+            enabled: true,
+            lowlatProfile: 'fast',
+            maxMixGain: 0.70,
+            unconfirmedBoots: 0,
+            disabledReason: ''
+        }));
+        fs.writeFileSync(path.join(runDir, 'status.json'), JSON.stringify({
+            version: '0.5.6',
+            armed: true,
+            lowlatProfile: 'fast',
+            lowlatApplied: true
+        }));
+        fs.writeFileSync(bootIdFile, 'boot-pre-reboot-056\n');
+        const cfOld = boot.confirm(makeOpts());
+        assert.equal(cfOld.confirmed, true);
+        const stateAfterPreConfirm = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+        assert.equal(stateAfterPreConfirm.version, '0.5.6', 'pre-reboot confirm() must NOT stamp 0.5.7 over old status.json');
+        assert.equal(stateAfterPreConfirm.lowlatMigratedToOff, false);
+
+        fs.writeFileSync(bootIdFile, 'boot-post-reboot-057\n');
+        const stPostPrep = boot.prepare(makeOpts());
+        assert.equal(stPostPrep.armed, true);
+        assert.equal(stPostPrep.lowlatProfile, 'off');
+        assert.equal(stPostPrep.lowlatApplied, false);
+        assert.equal(stPostPrep.paths.smartxBin, oemSmartxBin);
+        assert.equal(stPostPrep.paths.avbssBin, oemAvbssBin);
+        assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).lowlatMigratedToOff, true);
+
+        // Also verify activate() migrates pre-0.5.7 state immediately before reboot
+        fs.writeFileSync(stateFile, JSON.stringify({
+            version: '0.5.6',
+            enabled: true,
+            lowlatProfile: 'fast',
+            maxMixGain: 0.70,
+            unconfirmedBoots: 0,
+            disabledReason: ''
+        }));
+        const actMig = boot.activate(makeOpts());
+        assert.equal(typeof actMig.reboot, 'string');
+        assert.ok(actMig.reboot.includes('1024x3'));
+        const stateAfterAct = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+        assert.equal(stateAfterAct.lowlatProfile, 'off');
+        assert.equal(stateAfterAct.lowlatMigratedToOff, true);
     } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -1841,7 +1889,7 @@ test('readSmartxShmSnapshot() and main.js merge live 256-byte SHM diagnostics in
         buf.write('mgu.mixer', 156, 'utf8');
         buf.write('MGU_GW_1_SINK_CF_48_MULTICHANNEL_mix', 188, 'utf8');
         fs.writeFileSync(shmFile, buf);
-        fs.writeFileSync(statusFile, JSON.stringify({ version: '0.5.6', armed: true, pluginLoaded: true, confirmed: true }));
+        fs.writeFileSync(statusFile, JSON.stringify({ version: '0.5.7', armed: true, pluginLoaded: true, confirmed: true }));
 
         const snap = boot.readSmartxShmSnapshot(shmFile, fs);
         assert.equal(snap.valid, true);
@@ -1889,7 +1937,7 @@ test('readSmartxShmSnapshot() and main.js merge live 256-byte SHM diagnostics in
             );
             assert.ok(typeof capturedGetSmartx === 'function');
             const merged = JSON.parse(capturedGetSmartx());
-            assert.equal(merged.version, '0.5.6');
+            assert.equal(merged.version, '0.5.7');
             assert.equal(merged.shm.valid, true);
             assert.equal(merged.shm.stat.mixedBlocks, 42);
             assert.equal(merged.shm.stat.diagFlags, 0xc3);
@@ -1904,7 +1952,7 @@ test('readSmartxShmSnapshot() and main.js merge live 256-byte SHM diagnostics in
     }
 });
 
-test('v0.5.6 B47 Warm preset, FLAG2_WAKE_OK gating, resetDefaults, and Debug tab 6 tiles (RESET + ROLLBACK)', () => {
+test('v0.5.7 B47 Warm preset, FLAG2_WAKE_OK gating, resetDefaults, and Debug tab 6 tiles (RESET + ROLLBACK)', () => {
     const mainMod = require(path.join(APP_DIR, 'main.js'));
     const MGU22 = require(path.join(APP_DIR, 'mgu22_theme.js'));
 
@@ -1995,7 +2043,7 @@ test('v0.5.6 B47 Warm preset, FLAG2_WAKE_OK gating, resetDefaults, and Debug tab
     }
 });
 
-test('v0.5.6 restoreIfRequested(), signature guards, SHA-256 backup restore, and 2-tap requestSystemRestore()', async () => {
+test('v0.5.7 restoreIfRequested(), signature guards, SHA-256 backup restore, and 2-tap requestSystemRestore()', async () => {
     const crypto = require('crypto');
     const boot = require(path.join(ROOT, 'native', 'asd20d-engine', 'systemd', 'asd20d-smartx-boot.js'));
     const mainMod = require(path.join(APP_DIR, 'main.js'));

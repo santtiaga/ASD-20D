@@ -25,7 +25,7 @@ var crypto = require('crypto');
 var fs = require('fs');
 var path = require('path');
 
-var VERSION = '0.5.6';
+var VERSION = '0.5.7';
 
 var SHM_SIZE = 256;
 var SHM_MAGIC = 0x58534441; // "ADSX" LE
@@ -64,6 +64,7 @@ var DEFAULT_STATE = {
     version: '',
     enabled: true,
     lowlatProfile: 'off',
+    lowlatMigratedToOff: true,
     maxMixGain: 0.70,
     unconfirmedBoots: 0,
     lastBootId: '',
@@ -150,10 +151,12 @@ function mergeDefaultState(raw) {
     }
     var strikes = Math.floor(Number(src.unconfirmedBoots));
     if (!isFinite(strikes) || strikes < 0) strikes = 0;
+    var isNew = !(raw && typeof raw === 'object');
     return {
         version: typeof src.version === 'string' ? src.version : '',
         enabled: typeof src.enabled === 'boolean' ? src.enabled : DEFAULT_STATE.enabled,
         lowlatProfile: profile,
+        lowlatMigratedToOff: isNew ? true : Boolean(src.lowlatMigratedToOff),
         maxMixGain: gain,
         unconfirmedBoots: strikes,
         lastBootId: typeof src.lastBootId === 'string' ? src.lastBootId : '',
@@ -600,19 +603,24 @@ function prepare(opts) {
         return writeStatus(cfg.runDir, status, f);
     }
 
+    // 1a. One-time race-proof migration: force lowlatProfile='off' on any pre-0.5.7 state
+    // (even if pre-reboot confirm() already stamped state.version). Never alters enabled/disabledReason.
+    if (!state.lowlatMigratedToOff) {
+        state.lowlatProfile = 'off';
+        state.lowlatMigratedToOff = true;
+        status.lowlatProfile = 'off';
+        saveState(cfg.stateFile, state, f);
+    }
+
     // 1b. Reset boot-guard strikes on version upgrade (unless manually disabled or restored to stock).
     if (state.version !== VERSION &&
         state.disabledReason !== 'manual_disable' &&
         state.disabledReason !== 'user_system_restore') {
-        var prevVersion = state.version;
         state.version = VERSION;
         state.enabled = true;
+        state.lowlatMigratedToOff = true;
         state.unconfirmedBoots = 0;
         state.disabledReason = '';
-        if (!prevVersion || /^0\.[0-4]\.|^0\.5\.[0-5]$/.test(prevVersion)) {
-            state.lowlatProfile = 'off';
-            status.lowlatProfile = 'off';
-        }
         saveState(cfg.stateFile, state, f);
         status.enabled = true;
         status.unconfirmedBoots = 0;
@@ -801,7 +809,9 @@ function confirm(opts) {
         alsaState.SubState === 'running' &&
         alsaState.NRestarts === 0 &&
         pluginLoaded) {
-        state.version = VERSION;
+        if (status && status.version === VERSION) {
+            state.version = VERSION;
+        }
         state.unconfirmedBoots = 0;
         state.confirmedBootId = bootId;
         state.disabledReason = '';
@@ -829,6 +839,7 @@ function setEnabled(profileArg, opts) {
     state.version = VERSION;
     state.enabled = true;
     state.lowlatProfile = prof;
+    state.lowlatMigratedToOff = true;
     state.unconfirmedBoots = 0;
     state.disabledReason = '';
     return saveState(cfg.stateFile, state, cfg.fsMod);
@@ -1082,9 +1093,19 @@ function restoreIfRequested(opts) {
 }
 
 function activate(opts) {
-    resolveOpts(opts);
+    var cfg = resolveOpts(opts);
+    try {
+        if (cfg.fsMod.existsSync(cfg.stateFile)) {
+            var state = loadState(cfg.stateFile, cfg.fsMod);
+            if (!state.lowlatMigratedToOff) {
+                state.lowlatProfile = 'off';
+                state.lowlatMigratedToOff = true;
+                saveState(cfg.stateFile, state, cfg.fsMod);
+            }
+        }
+    } catch (e) {}
     return {
-        reboot: 'Restart MGU to apply ASD-20D SmartX audio plugin and routing config',
+        reboot: 'Restart MGU to apply ASD-20D SmartX audio plugin on stock 1024x3 routing',
         status: 'asd20d-engine ' + VERSION + ' ready; MGU restart required'
     };
 }

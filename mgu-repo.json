@@ -4,7 +4,7 @@
     {
       "id": "asd20d-engine",
       "kind": "tool",
-      "version": "0.5.6",
+      "version": "0.5.7",
       "path": "native/asd20d-engine/prebuilt",
       "requires": {
         "mgu-deploy": "0.7.0"
@@ -21,7 +21,7 @@
       ],
       "requires": {
         "mgu-deploy": "0.7.0",
-        "asd20d-engine": "0.5.6",
+        "asd20d-engine": "0.5.7",
         "idrive7-renderd": "2.1.19",
         "mgu-inputgate": "1.1.0"
       },

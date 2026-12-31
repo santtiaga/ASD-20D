@@ -694,7 +694,9 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
             if (g_smartx_shm && asd_shm_read_stat(g_smartx_shm, &pst) && pst.plugin_mono_ns > 0ull) {
                 uint64_t now_ns = now_mono_ns();
                 uint64_t age_ns = (now_ns >= pst.plugin_mono_ns) ? (now_ns - pst.plugin_mono_ns) : 0ull;
-                if (age_ns <= 450000000ull && (pst.diag_flags & ASD_SHM_DIAG_MIXED_ANY)) {
+                if (age_ns <= 450000000ull &&
+                    (pst.diag_flags & (ASD_SHM_DIAG_PROC_CALLED | ASD_SHM_DIAG_MIXED_ANY)) ==
+                        (ASD_SHM_DIAG_PROC_CALLED | ASD_SHM_DIAG_MIXED_ANY)) {
                     plugin_mixing = 1;
                 }
             }

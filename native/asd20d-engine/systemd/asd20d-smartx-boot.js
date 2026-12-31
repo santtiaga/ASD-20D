@@ -440,7 +440,7 @@ function buildPluginConf(cfg, state) {
                 wrapType: 'mgu.mixer',
                 origPlugin: cfg.oemPlugin,
                 maxMixGain: gainNum,
-                targetInstances: '65929_mix,131465_mix'
+                targetInstances: ''
             });
             confText = confText.replace(/^shm_path=.*$/m, 'shm_path=' + cfg.shmPath);
         }
@@ -455,7 +455,7 @@ function buildPluginConf(cfg, state) {
             'shm_path=' + cfg.shmPath,
             'mix_sample_rate=48000',
             'max_mix_gain=' + gainNum.toFixed(2),
-            'target_instances=65929_mix,131465_mix',
+            'target_instances=', // diagnostic: allow all Mixer instances
             ''
         ].join('\n');
     }

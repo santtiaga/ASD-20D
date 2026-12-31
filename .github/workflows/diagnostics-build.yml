@@ -3,14 +3,16 @@ name: ASD-20D diagnostics build
 on:
   push:
     branches:
+      - main
       - diagnostics/v0.5.8-all-mixer-instances
   pull_request:
     branches:
+      - main
       - diagnostics/v0.5.8-all-mixer-instances
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: asd20d-diagnostics-${{ github.ref }}
@@ -43,6 +45,19 @@ jobs:
 
       - name: Build plugin, engine and MGU app
         run: sh tools/build_all.sh
+
+      - name: Commit generated native prebuilt files
+        if: github.ref == 'refs/heads/main' && success()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add native/asd20d-smartx-plugin/prebuilt/ native/asd20d-engine/prebuilt/
+          if git diff --cached --quiet; then
+            echo "Native prebuilt files are already up to date."
+          else
+            git commit -m "Update generated native prebuilt binaries [skip ci]"
+            git push
+          fi
 
       - name: Upload diagnostic build artifacts
         if: always()

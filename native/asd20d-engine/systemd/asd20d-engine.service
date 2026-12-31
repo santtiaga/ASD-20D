@@ -17,6 +17,7 @@ ExecStartPre=-/bin/sh /var/opt/asd20d-engine/current/asd20d-fw.sh open
 ExecStartPre=-/usr/bin/node /var/opt/asd20d-engine/current/asd20d-smartx-boot.js confirm
 ExecStart=/var/opt/asd20d-engine/current/asd20d-engine --log /run/asd20d-engine.log
 ExecStopPost=-/bin/sh /var/opt/asd20d-engine/current/asd20d-fw.sh close
+ExecStopPost=-/usr/bin/node /var/opt/asd20d-engine/current/asd20d-smartx-boot.js restore-if-requested
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=5

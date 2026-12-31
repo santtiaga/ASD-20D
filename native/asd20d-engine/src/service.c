@@ -566,11 +566,11 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
     } else {
         target_fill = (rate_u * 24ul) / 1000ul;
     }
+    if (target_fill < block_frames * 2ul) target_fill = block_frames * 2ul;
     if (buf_frames > 0) {
         unsigned long cap = (buf_frames > block_frames) ? (buf_frames - block_frames / 2ul) : buf_frames;
         if (target_fill > cap) target_fill = cap;
     }
-    if (target_fill < block_frames * 2ul) target_fill = block_frames * 2ul;
 
     double ping_phase = 0.0;
     double ping_sub_phase = 0.0;
@@ -1766,9 +1766,10 @@ int main(int argc, char **argv) {
     if (bind(ls, (struct sockaddr *)&sa, sizeof(sa)) != 0 || listen(ls, 4) != 0) {
         enter_idle(ls, sock_path, strerror(errno));
     }
+    gid_t sock_gid = (gid_t)12202;
     if (geteuid() == 0) {
         struct group *gr = getgrnam(group);
-        gid_t sock_gid = gr ? gr->gr_gid : (gid_t)12202;
+        if (gr) sock_gid = gr->gr_gid;
         if (chown(sock_path, (uid_t)-1, sock_gid) != 0) {
             log_msg("chown socket", strerror(errno));
         }
@@ -1777,6 +1778,15 @@ int main(int argc, char **argv) {
         log_msg("chmod socket", strerror(errno));
     }
 
+    (void)mkdir(ASD20D_CTRL_DIR, 0770);
+    if (geteuid() == 0) {
+        uid_t ctrl_uid = (uid_t)-1;
+        struct passwd *pw = getpwnam(user);
+        if (pw) ctrl_uid = pw->pw_uid;
+        (void)chown(ASD20D_CTRL_DIR, ctrl_uid, sock_gid);
+    }
+    (void)chmod(ASD20D_CTRL_DIR, 0770);
+
     int avb_fd = -1;
     if (avb_diag_path && avb_diag_path[0]) {
         avb_fd = open(avb_diag_path, O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0644);
@@ -1784,7 +1794,27 @@ int main(int argc, char **argv) {
         else log_msg("open avb diag failed", strerror(errno));
     }
 
-    g_smartx_shm = setup_smartx_shm(ASD20D_SMARTX_SHM_PATH, user);
+    int skip_shm_after_restore = 0;
+    {
+        int sfd = open("/run/asd20d-smartx/status.json", O_RDONLY | O_CLOEXEC);
+        if (sfd >= 0) {
+            char sbuf[513];
+            ssize_t sr = read(sfd, sbuf, 512);
+            close(sfd);
+            if (sr > 0) {
+                sbuf[sr] = '\0';
+                if (strstr(sbuf, "user_system_restore") != NULL) {
+                    skip_shm_after_restore = 1;
+                }
+            }
+        }
+    }
+    if (skip_shm_after_restore) {
+        log_msg("smartx shm skipped", "user_system_restore active");
+        g_smartx_shm = NULL;
+    } else {
+        g_smartx_shm = setup_smartx_shm(ASD20D_SMARTX_SHM_PATH, user);
+    }
 
     if (geteuid() == 0) {
         (void)setpriority(PRIO_PROCESS, 0, -10);
@@ -1896,6 +1926,28 @@ int main(int argc, char **argv) {
                 if (g_smartx_shm) asd_shm_write_ask(g_smartx_shm, &off_ask, 1u, now_mono_ns());
                 cp_ask_shadow.on = 0;
                 break;
+            }
+            if (rx.flags2 & ASD_FLAG2_RESTORE_SYS) {
+                pthread_mutex_lock(&g_mu);
+                g_ask.on = 0;
+                g_ask.ping_ch = 0;
+                AsdAsk off_ask = g_ask;
+                __atomic_store_n(&g_stop_req, 1, __ATOMIC_RELAXED);
+                pthread_mutex_unlock(&g_mu);
+                if (g_smartx_shm) asd_shm_write_ask(g_smartx_shm, &off_ask, 1u, now_mono_ns());
+                if (cp_client.fd >= 0) asd_cp_close(&cp_client);
+                int rfd = open(ASD20D_RESTORE_REQ_PATH, O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0640);
+                if (rfd >= 0) {
+                    (void)write(rfd, "restore\n", 8);
+                    close(rfd);
+                } else {
+                    log_msg("restore request write failed", strerror(errno));
+                }
+                log_msg("system restore requested by UI", ASD20D_RESTORE_REQ_PATH);
+                close(client);
+                if (ls >= 0) close(ls);
+                unlink(sock_path);
+                _exit(75);
             }
             uint32_t new_flags = 1u;
             if (rx.fresh & ASD_FRESH_RPM)         new_flags |= 2u;

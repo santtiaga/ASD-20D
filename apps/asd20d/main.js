@@ -1,6 +1,6 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// ASD 20d v0.5.5 — iDrive 7 OAP app with MGU22 (ID8) 60 fps UI for BMW
+// ASD 20d v0.5.6 — iDrive 7 OAP app with MGU22 (ID8) 60 fps UI for BMW
 // G31/G30 LCI 520d (B47D20TÜ1 MHEV + ZF 8HP + SA688 Harman Kardon).
 // Strict Node 8 / ES2017 compatible.
 var clientMod = require('./client');
@@ -122,6 +122,10 @@ function createController(ctx, deps) {
     var probeSections = [];
     var probePageIdx = 0;
     var probeError = '';
+    var restoreConfirmUntil = 0;
+    var restoreState = 'idle';
+    var restoreMsg = '';
+    var lastRestorePollAt = 0;
 
     function nowMs() { return Date.now(); }
 
@@ -133,6 +137,23 @@ function createController(ctx, deps) {
         } catch (e) {
             engineLogLast = '';
         }
+    }
+
+    function refreshRestoreStatus(now) {
+        if (restoreState !== 'pending' && page !== 3) return;
+        if (now - lastRestorePollAt < 1200) return;
+        lastRestorePollAt = now;
+        try {
+            var fsMod = require('fs');
+            var p = probePathHelper('/run/asd20d-smartx/status.json');
+            if (!fsMod.existsSync(p)) return;
+            var obj = JSON.parse(String(fsMod.readFileSync(p, 'utf8') || '{}'));
+            if (obj && obj.restored === true) {
+                var n = Array.isArray(obj.removedFiles) ? obj.removedFiles.length : 0;
+                restoreState = 'done';
+                restoreMsg = 'System restored (' + n + ' files cleaned) — reboot MGU for 100% stock';
+            }
+        } catch (e) {}
     }
 
     function stopPing() {
@@ -320,7 +341,7 @@ function createController(ctx, deps) {
             try { xmlLines = audioProbeMod.readMediaConfigSnippets(null, probePathHelper); } catch (e) {}
             var sxStatus = getSmartxStatusJson();
             var parts = [];
-            parts.push('=== ASD-20D v0.5.5 DIAGNOSTIC BUNDLE ===');
+            parts.push('=== ASD-20D v0.5.6 DIAGNOSTIC BUNDLE ===');
             parts.push('at: ' + new Date().toISOString());
             parts.push('outputMode: ' + activeOutputMode() + ' (' + (uiMgu22.OUTPUT_SHORT[activeOutputMode()] || '?') + ')');
             parts.push('engineConnected: ' + engine.connected + ' err=' + (engine.lastError || ''));
@@ -606,7 +627,9 @@ function createController(ctx, deps) {
             probePageIdx: probePageIdx,
             probePages: probePages,
             probeSections: probeSections,
-            probeHasReport: !!probeReport
+            probeHasReport: !!probeReport,
+            restoreState: restoreState,
+            restoreMsg: restoreMsg
         };
     }
 
@@ -783,6 +806,46 @@ function createController(ctx, deps) {
             settings.set('high_attack', 300);
             settings.set('high_release', 50);
             pushTelemetry(0, 0);
+            return render();
+        },
+        requestSystemRestore: function () {
+            if (restoreState === 'pending') return render();
+            var now = nowMs();
+            if (now >= restoreConfirmUntil) {
+                restoreConfirmUntil = now + 5000;
+                restoreState = 'confirm';
+                restoreMsg = 'Tap ROLLBACK again within 5s to remove all SmartX/AVB overrides & restore stock';
+                return render();
+            }
+            restoreConfirmUntil = 0;
+            soundOn = false;
+            demoUntil = 0;
+            stopPing();
+            if (route && typeof route.disconnect === 'function') {
+                Promise.resolve(route.disconnect()).catch(function () {});
+            }
+            settings.set('output_mode', 0);
+            settings.set('preset', 4);
+            settings.set('volume', 55);
+            settings.set('hump_pct', 110);
+            settings.set('high_pct', 85);
+            settings.set('spatial_rear_pct', 100);
+            settings.set('rear_door_pct', 75);
+            settings.set('turbo_right_pct', 35);
+            settings.set('logic7_matrix', true);
+            settings.set('auto_drive_mode', true);
+            settings.set('straight_pipe', false);
+            settings.set('max_torque', 528);
+            settings.set('high_attack', 300);
+            settings.set('high_release', 50);
+            engine.send(buildAsk(0, 0.05, 0, clientMod.FLAG2_RESTORE_SYS, 0));
+            try {
+                var fsMod = require('fs');
+                var reqPath = probePathHelper('/run/asd20d-ctrl/restore-request');
+                fsMod.writeFileSync(reqPath, 'restore\n', 'utf8');
+            } catch (e) {}
+            restoreState = 'pending';
+            restoreMsg = 'Rolling back system files & disarming SmartX...';
             return render();
         }
     };
@@ -983,6 +1046,12 @@ function createController(ctx, deps) {
         tickTimer = setInterval(function () {
             var t = nowMs();
             refreshEngineLog(t);
+            if (restoreState === 'confirm' && t >= restoreConfirmUntil) {
+                restoreConfirmUntil = 0;
+                restoreState = 'idle';
+                restoreMsg = '';
+            }
+            refreshRestoreStatus(t);
             if ((soundOn || t < demoUntil || pingCh > 0) && t - lastPromptCheckAt >= 1200) {
                 lastPromptCheckAt = t;
                 route.inspect().catch(function () {});

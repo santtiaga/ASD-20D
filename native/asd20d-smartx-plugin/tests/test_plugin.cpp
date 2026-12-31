@@ -319,6 +319,52 @@ int main(int argc, char** argv) {
     freeMockStream(lateIn);
     freeMockStream(lateOut);
 
+    /* 10. Test stock 1024-frame 48 kHz BRZ_2 period in Demo and Ping modes */
+    const uint32_t frames1024 = 1024u;
+    std::vector<std::vector<float>> s1024InData, s1024OutData;
+    IasAudio::IasAudioStream* s1024In = makeMockStream(2, 40, s1024InData, frames1024);
+    IasAudio::IasAudioStream* s1024Out = makeMockStream(6, 41, s1024OutData, frames1024);
+    MockConfig cfg1024;
+    cfg1024.addStreamMapping(s1024In, "in0", s1024Out, "out0");
+    IasAudio::IasGenericAudioComp* mod1024 = lib->createModule(&cfg1024, "mgu.mixer", "BRZ_2_1024");
+    assert(mod1024 != nullptr);
+    mod1024->mCore->mFrameLength = frames1024;
+    mod1024->mCore->mSampleRate = 48000u;
+    assert(mod1024->mCore->init() == IasAudio::eIasAudioProcOK);
+    ask.ping_ch = 0u;
+    for (int b = 0; b < 20; ++b) {
+        asd_shm_write_ask(shm, &ask, 31u, nowNs());
+        assert(mod1024->mCore->processChild() == IasAudio::eIasAudioProcOK);
+    }
+    AsdSmartxStat st1024Demo;
+    assert(asd_shm_read_stat(shm, &st1024Demo));
+    assert(st1024Demo.frame_length == 1024u);
+    assert(st1024Demo.mixed_blocks > 0u);
+    assert((st1024Demo.diag_flags & (ASD_SHM_DIAG_PROC_CALLED | ASD_SHM_DIAG_ASK_ON | ASD_SHM_DIAG_MIXED_ANY)) ==
+           (ASD_SHM_DIAG_PROC_CALLED | ASD_SHM_DIAG_ASK_ON | ASD_SHM_DIAG_MIXED_ANY));
+    float d1024DemoLfe = deltaRms(s1024OutData[3], rOemRef);
+    assert(d1024DemoLfe > 0.02f);
+
+    ask.ping_ch = 1u;
+    for (int b = 0; b < 10; ++b) {
+        asd_shm_write_ask(shm, &ask, 31u, nowNs());
+        assert(mod1024->mCore->processChild() == IasAudio::eIasAudioProcOK);
+    }
+    AsdSmartxStat st1024Ping;
+    assert(asd_shm_read_stat(shm, &st1024Ping));
+    assert(st1024Ping.frame_length == 1024u);
+    assert(st1024Ping.mixed_blocks > st1024Demo.mixed_blocks);
+    assert((st1024Ping.diag_flags & (ASD_SHM_DIAG_PROC_CALLED | ASD_SHM_DIAG_ASK_ON | ASD_SHM_DIAG_MIXED_ANY)) ==
+           (ASD_SHM_DIAG_PROC_CALLED | ASD_SHM_DIAG_ASK_ON | ASD_SHM_DIAG_MIXED_ANY));
+    float d1024PingCh0 = deltaRms(s1024OutData[0], rOemRef);
+    assert(d1024PingCh0 > 0.02f);
+    ask.ping_ch = 0u;
+    std::printf("PASS: stock 1024-frame mgu.mixer Demo+Ping (blocks=%u demoLFE=%.4f pingCh0=%.4f diag=0x%02x)\n",
+                st1024Ping.mixed_blocks, d1024DemoLfe, d1024PingCh0, st1024Ping.diag_flags);
+    lib->destroyModule(mod1024);
+    freeMockStream(s1024In);
+    freeMockStream(s1024Out);
+
     destroyFn(iface);
     ::dlclose(h);
     ::munmap(shm, sizeof(AsdSmartxShm));

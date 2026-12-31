@@ -1,6 +1,6 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// MGU22 (iDrive 8) 60 fps GPU + software fallback UI for ASD-20D v0.5.5.
+// MGU22 (iDrive 8) 60 fps GPU + software fallback UI for ASD-20D v0.5.6.
 // Built directly on the OEM visual system from santtiaga/25-IHKA
 // (mgu22_theme.js, mgu22_assets.js, scale_geometry.js).
 // Strict Node 8 / ES2017 compatible.
@@ -391,7 +391,7 @@ function renderDebugTab(cv, t, vm, actions) {
     var width = p.w - p.padX * 2;
     var eng = vm.engine;
 
-    MGU22.drawSectionLabel(cv, t, innerX, 128, 'ASD-20D v0.5.5 ENGINE & AUDIO MANAGER DIAGNOSTICS');
+    MGU22.drawSectionLabel(cv, t, innerX, 128, 'ASD-20D v0.5.6 ENGINE & AUDIO MANAGER DIAGNOSTICS');
     var logSummary = vm.engineLogLast
         ? truncText(vm.engineLogLast, 62)
         : ('mix blocks: ' + (eng ? eng.mixedBlocks : 0));
@@ -410,11 +410,11 @@ function renderDebugTab(cv, t, vm, actions) {
         y += 30;
     }
 
-    var tileScale = 1.32;
+    var tileScale = 1.22;
     var tileW = Math.round(162 * tileScale);
-    var tileGap = 22;
-    var tileY = 372;
-    var startX = p.x + Math.round((p.w - (5 * tileW + 4 * tileGap)) / 2);
+    var tileGap = 14;
+    var tileY = 374;
+    var startX = p.x + Math.round((p.w - (6 * tileW + 5 * tileGap)) / 2);
     var maxCh = vm.pingMaxCh || (vm.outputMode === 2 ? 8 : 6);
     var pingActive = vm.pingCh >= 1 && vm.pingCh <= maxCh;
     var pingTitle = pingActive ? ('PING ' + vm.pingCh + '/' + maxCh) : 'CH PING';
@@ -422,12 +422,21 @@ function renderDebugTab(cv, t, vm, actions) {
     var wifiActive = !!vm.wifiActive;
     var wifiTitle = wifiActive ? 'WIFI ON' : 'WIFI LOG';
     var wifiSub = wifiActive ? ':18895' : 'EXPORT';
+    var restoreState = vm.restoreState || 'idle';
+    var restoreTitle = restoreState === 'confirm' ? 'CONFIRM?'
+        : (restoreState === 'pending' ? 'RESTORING'
+        : (restoreState === 'done' ? 'RESTORED' : 'ROLLBACK'));
+    var restoreSub = restoreState === 'confirm' ? 'TAP 5S'
+        : (restoreState === 'pending' ? 'WAIT...'
+        : (restoreState === 'done' ? 'REBOOT' : 'STOCK'));
+    var restoreActive = (restoreState === 'confirm' || restoreState === 'pending' || restoreState === 'done');
+    var restoreColor = restoreState === 'done' ? t.ok : (restoreState === 'error' ? (t.err || t.warn) : t.warn);
 
     MGU22.drawClimateChromeTile(cv, t, startX + 0 * (tileW + tileGap), tileY,
-        'sync', 'REFRESH AM', '', false, t.accent,
+        'sync', 'REFRESH', 'AM', false, t.accent,
         { scale: tileScale, key: 'btn_refresh', onClick: actions.refreshRoute });
     MGU22.drawClimateChromeTile(cv, t, startX + 1 * (tileW + tileGap), tileY,
-        'list_devices', 'RAM/AVB TEST', 'READ-ONLY', false, t.ok,
+        'list_devices', 'RAM/AVB', 'TEST', false, t.ok,
         { scale: tileScale, key: 'btn_open_probe', onClick: actions.openAndRunProbe });
     MGU22.drawClimateChromeTile(cv, t, startX + 2 * (tileW + tileGap), tileY,
         'fan_filled', pingTitle, pingSub, pingActive, t.warn,
@@ -436,10 +445,16 @@ function renderDebugTab(cv, t, vm, actions) {
         'list_devices', wifiTitle, wifiSub, wifiActive, wifiActive ? t.ok : t.accent,
         { scale: tileScale, key: 'btn_wifi_log', onClick: actions.toggleWifiLog });
     MGU22.drawClimateChromeTile(cv, t, startX + 4 * (tileW + tileGap), tileY,
-        'sync', 'RESET', 'DEFAULTS', false, t.warn,
+        'sync', 'RESET', 'APP', false, t.warn,
         { scale: tileScale, key: 'btn_reset', onClick: actions.resetDefaults });
+    MGU22.drawClimateChromeTile(cv, t, startX + 5 * (tileW + tileGap), tileY,
+        'sync', restoreTitle, restoreSub, restoreActive, restoreColor,
+        { scale: tileScale, key: 'btn_restore_sys', onClick: actions.requestSystemRestore });
 
-    if (vm.wifiError) {
+    if (vm.restoreMsg) {
+        var rLevel = restoreState === 'done' ? 'ok' : (restoreState === 'error' ? 'error' : 'warning');
+        MGU22.drawFooterNotice(cv, t, truncText(vm.restoreMsg, 86), rLevel);
+    } else if (vm.wifiError) {
         MGU22.drawFooterNotice(cv, t, 'Wi-Fi Log error: ' + truncText(vm.wifiError, 72), 'error');
     } else if (wifiActive && vm.wifiUrl) {
         MGU22.drawFooterNotice(cv, t, 'Wi-Fi Log ON: ' + vm.wifiUrl + '  (open on phone via BMW Wi-Fi)', 'warning');

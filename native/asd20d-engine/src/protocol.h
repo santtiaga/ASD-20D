@@ -7,8 +7,10 @@
 
 #include <stdint.h>
 
-#define ASD20D_VERSION "0.5.5"
+#define ASD20D_VERSION "0.5.6"
 #define ASD20D_SOCKET_PATH "/run/asd20d/engine.sock"
+#define ASD20D_CTRL_DIR "/run/asd20d-ctrl"
+#define ASD20D_RESTORE_REQ_PATH "/run/asd20d-ctrl/restore-request"
 #define ASD20D_CARPLAY_MIX_SOCK "/run/mgu-equalizer-dsp/mix.sock"
 
 #define ASD20D_ASK_MAGIC 0x31445341u /* "ASD1" LE */
@@ -72,6 +74,7 @@ enum AsdDeltaPhase {
 #define ASD_FLAG2_AUTO_MODE     8u
 #define ASD_FLAG2_STRAIGHT_PIPE 16u
 #define ASD_FLAG2_WAKE_OK       32u
+#define ASD_FLAG2_RESTORE_SYS   64u
 
 #define ASD_PEDAL_UNAVAIL 255u
 #define ASD_BOOST_UNAVAIL 255u

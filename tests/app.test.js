@@ -895,18 +895,18 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     }
 });
 
-test('mgu-repo.json v0.5.5 schema: 1 integrity, app v0.5.5, engine v0.5.5, on-car oap-sdk build, and renderd tools', () => {
+test('mgu-repo.json v0.5.6 schema: 1 integrity, app v0.5.6, engine v0.5.6, on-car oap-sdk build, and renderd tools', () => {
     const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
     const appJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
     assert.equal(repo.schema, 1);
-    assert.equal(appJson.version, '0.5.5');
-    assert.equal(appJson.requires['asd20d-engine'], '0.5.5');
+    assert.equal(appJson.version, '0.5.6');
+    assert.equal(appJson.requires['asd20d-engine'], '0.5.6');
     const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
     const appComp = repo.components.find((c) => c.id === 'asd20d');
     assert.ok(engineComp && appComp);
-    assert.equal(engineComp.version, '0.5.5');
+    assert.equal(engineComp.version, '0.5.6');
     assert.equal(appComp.requires['mgu-deploy'], '0.6.1');
-    assert.equal(appComp.requires['asd20d-engine'], '0.5.5');
+    assert.equal(appComp.requires['asd20d-engine'], '0.5.6');
     assert.equal(appComp.requires['idrive7-renderd'], '2.1.19');
     assert.equal(appComp.requires['mgu-inputgate'], '1.1.0');
     assert.equal(appComp.build.python, 'kit/tools/build.py');
@@ -917,7 +917,7 @@ test('mgu-repo.json v0.5.5 schema: 1 integrity, app v0.5.5, engine v0.5.5, on-ca
     assert.ok(fs.existsSync(path.join(ROOT, 'kit', 'renderd', 'prebuilt', 'mgu-renderd')));
 });
 
-test('asd20d-engine v0.5.5 systemd units, drop-ins, component.json, postInstall, fw helper, and ELF ABI compatibility for MGU', () => {
+test('asd20d-engine v0.5.6 systemd units, drop-ins, component.json, postInstall, fw helper, and ELF ABI compatibility for MGU', () => {
     const { execFileSync } = require('child_process');
     const prebuiltDir = path.join(ROOT, 'native', 'asd20d-engine', 'prebuilt');
     const svc = fs.readFileSync(path.join(prebuiltDir, 'asd20d-engine.service'), 'utf8');
@@ -927,6 +927,7 @@ test('asd20d-engine v0.5.5 systemd units, drop-ins, component.json, postInstall,
     assert.ok(svc.includes('ExecStartPre=-/bin/sh /var/opt/asd20d-engine/current/asd20d-fw.sh open'));
     assert.ok(svc.includes('ExecStartPre=-/usr/bin/node /var/opt/asd20d-engine/current/asd20d-smartx-boot.js confirm'));
     assert.ok(svc.includes('ExecStopPost=-/bin/sh /var/opt/asd20d-engine/current/asd20d-fw.sh close'));
+    assert.ok(svc.includes('ExecStopPost=-/usr/bin/node /var/opt/asd20d-engine/current/asd20d-smartx-boot.js restore-if-requested'));
     assert.ok(svc.includes('ExecStart=/var/opt/asd20d-engine/current/asd20d-engine --log /run/asd20d-engine.log'));
     assert.ok(svc.includes('StartLimitIntervalSec=0'));
 
@@ -937,7 +938,7 @@ test('asd20d-engine v0.5.5 systemd units, drop-ins, component.json, postInstall,
     assert.ok(bootSvc.includes('ExecStart=-/usr/bin/node /var/opt/asd20d-engine/current/asd20d-smartx-boot.js prepare'));
 
     const comp = JSON.parse(fs.readFileSync(path.join(prebuiltDir, 'component.json'), 'utf8'));
-    assert.equal(comp.version, '0.5.5');
+    assert.equal(comp.version, '0.5.6');
     assert.notEqual(comp.keepRunning, true, 'component.json must not set keepRunning: true');
     assert.ok(Array.isArray(comp.postInstall) && comp.postInstall.includes('asd20d-engine-postinstall.sh'));
     for (const reqFile of ['asd20d-engine', 'libasd20d_smartx_plugin.so', 'asd20d-smartx-boot.js', 'mgu-lowlat-patch.js', 'asd20d-fw.sh']) {
@@ -1560,10 +1561,10 @@ test('asd20d-smartx-boot.js prepare/confirm, SHM pre-init, isolated plugins dir,
         fs.writeFileSync(groupFile, 'ent_audio:x:4030:\n');
         fs.mkdirSync(path.join(procDir, '1234'), { recursive: true });
         fs.mkdirSync(path.join(procDir, '2345'), { recursive: true });
-        fs.writeFileSync(path.join(procDir, '1234', 'cmdline'), '/usr/bin/AlsaRoutingAdapters\0-p\0/run/asd20d-smartx/SmartXMGU.bin\0-s\0');
-        fs.writeFileSync(path.join(procDir, '1234', 'environ'), 'PATH=/usr/bin\0AUDIO_PLUGIN_DIR=' + path.join(runDir, 'plugins') + '\0ASD20D_PLUGIN_CONF=' + path.join(runDir, 'plugin.conf') + '\0ASD20D_SMARTX_BIN=/run/asd20d-smartx/SmartXMGU.bin\0SECRET_TOKEN=must_not_leak\0');
+        fs.writeFileSync(path.join(procDir, '1234', 'cmdline'), '/usr/bin/AlsaRoutingAdapters\0-p\0' + oemSmartxBin + '\0-s\0');
+        fs.writeFileSync(path.join(procDir, '1234', 'environ'), 'PATH=/usr/bin\0AUDIO_PLUGIN_DIR=' + path.join(runDir, 'plugins') + '\0ASD20D_PLUGIN_CONF=' + path.join(runDir, 'plugin.conf') + '\0ASD20D_SMARTX_BIN=' + oemSmartxBin + '\0SECRET_TOKEN=must_not_leak\0');
         fs.writeFileSync(path.join(procDir, '1234', 'maps'), '7f0000-7f1000 r-xp 0 0 0 /run/asd20d-smartx/plugins/libasd20d_smartx_plugin.so\n7f2000-7f3000 r-xp 0 0 0 /opt/audio/plugin/libAlsaRoutingAdaptersMixerPlugin.so\n7f4000-7f5000 r-xp 0 0 0 /lib/libc-2.25.so\n');
-        fs.writeFileSync(path.join(procDir, '2345', 'cmdline'), '/usr/bin/AVBSourceSinkController\0-p\0/run/asd20d-smartx/AVBSourceSinkMGU.bin\0-S\0MGU\0');
+        fs.writeFileSync(path.join(procDir, '2345', 'cmdline'), '/usr/bin/AVBSourceSinkController\0-p\0' + oemAvbssBin + '\0-S\0MGU\0');
 
         let chowned = null;
         const makeOpts = (extra) => Object.assign({
@@ -1578,14 +1579,17 @@ test('asd20d-smartx-boot.js prepare/confirm, SHM pre-init, isolated plugins dir,
             })
         }, extra || {});
 
-        // 1. Happy path prepare()
+        // 1. Happy path prepare() defaults to stock 1024x3 (lowlatProfile: 'off')
         const st1 = boot.prepare(makeOpts());
-        assert.equal(st1.version, '0.5.5');
+        assert.equal(st1.version, '0.5.6');
         assert.equal(st1.armed, true);
         assert.equal(st1.reason, 'armed');
-        assert.equal(st1.lowlatApplied, true);
-        assert.ok(st1.smartxChanges > 0);
-        assert.ok(st1.avbssChanges > 0);
+        assert.equal(st1.lowlatProfile, 'off');
+        assert.equal(st1.lowlatApplied, false);
+        assert.equal(st1.smartxChanges, 0);
+        assert.equal(st1.avbssChanges, 0);
+        assert.equal(st1.paths.smartxBin, oemSmartxBin);
+        assert.equal(st1.paths.avbssBin, oemAvbssBin);
         assert.equal(st1.shmInitialized, true);
         assert.equal(st1.unconfirmedBoots, 1);
 
@@ -1616,22 +1620,21 @@ test('asd20d-smartx-boot.js prepare/confirm, SHM pre-init, isolated plugins dir,
         assert.equal(shmBuf.readUInt8(71), 0x7f);
         assert.deepEqual(chowned, { p: shmPath, u: 65534, g: 4030 });
 
-        // Verify both tmpfs env files exist and reference tmpfs patched .bin files
+        // Verify alsaroutingadapters.env points to stock oemSmartxBin and no avbsourcesinkcontroller.env exists
         const alsaEnv = fs.readFileSync(path.join(runDir, 'alsaroutingadapters.env'), 'utf8');
-        const avbssEnv = fs.readFileSync(path.join(runDir, 'avbsourcesinkcontroller.env'), 'utf8');
         assert.ok(alsaEnv.includes('AUDIO_PLUGIN_DIR=' + path.join(runDir, 'plugins')));
-        assert.ok(alsaEnv.includes('ASD20D_SMARTX_BIN=' + path.join(runDir, 'SmartXMGU.bin')));
-        assert.ok(avbssEnv.includes('ASD20D_AVBSS_BIN=' + path.join(runDir, 'AVBSourceSinkMGU.bin')));
-        assert.equal(fs.existsSync(path.join(runDir, 'SmartXMGU.bin')), true);
-        assert.equal(fs.existsSync(path.join(runDir, 'AVBSourceSinkMGU.bin')), true);
+        assert.ok(alsaEnv.includes('ASD20D_SMARTX_BIN=' + oemSmartxBin));
+        assert.equal(fs.existsSync(path.join(runDir, 'avbsourcesinkcontroller.env')), false);
+        assert.equal(fs.existsSync(path.join(runDir, 'SmartXMGU.bin')), false);
+        assert.equal(fs.existsSync(path.join(runDir, 'AVBSourceSinkMGU.bin')), false);
 
         // 2. Confirm healthy resets unconfirmedBoots to 0 and records enriched diagnostics (no secrets)
         const cf1 = boot.confirm(makeOpts());
         assert.equal(cf1.confirmed, true);
         assert.equal(cf1.pluginLoaded, true);
         assert.equal(cf1.unconfirmedBoots, 0);
-        assert.equal(cf1.alsaCmdline, '/usr/bin/AlsaRoutingAdapters -p /run/asd20d-smartx/SmartXMGU.bin -s');
-        assert.equal(cf1.avbssCmdline, '/usr/bin/AVBSourceSinkController -p /run/asd20d-smartx/AVBSourceSinkMGU.bin -S MGU');
+        assert.equal(cf1.alsaCmdline, '/usr/bin/AlsaRoutingAdapters -p ' + oemSmartxBin + ' -s');
+        assert.equal(cf1.avbssCmdline, '/usr/bin/AVBSourceSinkController -p ' + oemAvbssBin + ' -S MGU');
         assert.equal(cf1.alsaEnv.AUDIO_PLUGIN_DIR, path.join(runDir, 'plugins'));
         assert.equal(cf1.alsaEnv.SECRET_TOKEN, undefined);
         assert.ok(cf1.loadedPlugins.includes('/run/asd20d-smartx/plugins/libasd20d_smartx_plugin.so'));
@@ -1639,21 +1642,24 @@ test('asd20d-smartx-boot.js prepare/confirm, SHM pre-init, isolated plugins dir,
         assert.equal(cf1.loadedPlugins.some((p) => p.includes('libc')), false);
         assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).unconfirmedBoots, 0);
 
-        // 3. Upgrade from v0.5.0 state (2 strikes, auto-disabled) resets strikes and arms v0.5.1
+        // 3. Upgrade from v0.5.5 state (lowlatProfile: 'fast', 2 strikes, auto-disabled) resets strikes & migrates lowlatProfile to 'off'
         fs.mkdirSync(path.dirname(stateFile), { recursive: true });
         fs.writeFileSync(stateFile, JSON.stringify({
+            version: '0.5.5',
             enabled: false,
             lowlatProfile: 'fast',
             maxMixGain: 0.70,
             unconfirmedBoots: 2,
-            lastBootId: 'old-v050-boot',
+            lastBootId: 'old-v055-boot',
             confirmedBootId: '',
             disabledReason: 'boot_guard_2_strikes'
         }));
-        fs.writeFileSync(bootIdFile, 'boot-v051-upgrade\n');
+        fs.writeFileSync(bootIdFile, 'boot-v056-upgrade\n');
         const stUpgrade = boot.prepare(makeOpts());
         assert.equal(stUpgrade.armed, true);
         assert.equal(stUpgrade.enabled, true);
+        assert.equal(stUpgrade.lowlatProfile, 'off');
+        assert.equal(stUpgrade.lowlatApplied, false);
         assert.equal(stUpgrade.unconfirmedBoots, 1);
         assert.equal(stUpgrade.disabledReason, '');
 
@@ -1670,6 +1676,31 @@ test('asd20d-smartx-boot.js prepare/confirm, SHM pre-init, isolated plugins dir,
         assert.equal(stManual.armed, false);
         assert.equal(stManual.enabled, false);
         assert.equal(stManual.reason, 'manual_disable');
+
+        // 3c. Explicit enable('fast') on v0.5.6 still applies lowlat tmpfs patching; switching back to 'off' cleans up stale files
+        boot.setEnabled('fast', makeOpts());
+        fs.writeFileSync(bootIdFile, 'boot-explicit-fast\n');
+        const stFast = boot.prepare(makeOpts());
+        assert.equal(stFast.armed, true);
+        assert.equal(stFast.lowlatProfile, 'fast');
+        assert.equal(stFast.lowlatApplied, true);
+        assert.ok(stFast.smartxChanges > 0);
+        assert.ok(stFast.avbssChanges > 0);
+        assert.equal(fs.existsSync(path.join(runDir, 'SmartXMGU.bin')), true);
+        assert.equal(fs.existsSync(path.join(runDir, 'AVBSourceSinkMGU.bin')), true);
+        assert.equal(fs.existsSync(path.join(runDir, 'avbsourcesinkcontroller.env')), true);
+        assert.ok(fs.readFileSync(path.join(runDir, 'avbsourcesinkcontroller.env'), 'utf8')
+            .includes('ASD20D_AVBSS_BIN=' + path.join(runDir, 'AVBSourceSinkMGU.bin')));
+
+        boot.setEnabled('off', makeOpts());
+        fs.writeFileSync(bootIdFile, 'boot-back-to-off\n');
+        const stBackOff = boot.prepare(makeOpts());
+        assert.equal(stBackOff.armed, true);
+        assert.equal(stBackOff.lowlatProfile, 'off');
+        assert.equal(stBackOff.lowlatApplied, false);
+        assert.equal(fs.existsSync(path.join(runDir, 'SmartXMGU.bin')), false);
+        assert.equal(fs.existsSync(path.join(runDir, 'AVBSourceSinkMGU.bin')), false);
+        assert.equal(fs.existsSync(path.join(runDir, 'avbsourcesinkcontroller.env')), false);
 
         // 4. Safe-mode bypass removes stale env files and stays disarmed
         boot.setEnabled('fast', makeOpts());
@@ -1772,7 +1803,7 @@ test('readSmartxShmSnapshot() and main.js merge live 256-byte SHM diagnostics in
         buf.write('mgu.mixer', 156, 'utf8');
         buf.write('MGU_GW_1_SINK_CF_48_MULTICHANNEL_mix', 188, 'utf8');
         fs.writeFileSync(shmFile, buf);
-        fs.writeFileSync(statusFile, JSON.stringify({ version: '0.5.5', armed: true, pluginLoaded: true, confirmed: true }));
+        fs.writeFileSync(statusFile, JSON.stringify({ version: '0.5.6', armed: true, pluginLoaded: true, confirmed: true }));
 
         const snap = boot.readSmartxShmSnapshot(shmFile, fs);
         assert.equal(snap.valid, true);
@@ -1820,7 +1851,7 @@ test('readSmartxShmSnapshot() and main.js merge live 256-byte SHM diagnostics in
             );
             assert.ok(typeof capturedGetSmartx === 'function');
             const merged = JSON.parse(capturedGetSmartx());
-            assert.equal(merged.version, '0.5.5');
+            assert.equal(merged.version, '0.5.6');
             assert.equal(merged.shm.valid, true);
             assert.equal(merged.shm.stat.mixedBlocks, 42);
             assert.equal(merged.shm.stat.diagFlags, 0xc3);
@@ -1835,17 +1866,20 @@ test('readSmartxShmSnapshot() and main.js merge live 256-byte SHM diagnostics in
     }
 });
 
-test('v0.5.5 B47 Warm preset, FLAG2_WAKE_OK gating, resetDefaults, and Debug tab RESET button', () => {
+test('v0.5.6 B47 Warm preset, FLAG2_WAKE_OK gating, resetDefaults, and Debug tab 6 tiles (RESET + ROLLBACK)', () => {
     const mainMod = require(path.join(APP_DIR, 'main.js'));
     const MGU22 = require(path.join(APP_DIR, 'mgu22_theme.js'));
 
-    // 1. client.packAsk preset=4 & wakeOk=true
+    // 1. client.packAsk preset=4 & wakeOk=true & restoreSys=true
     assert.equal(client.FLAG2_WAKE_OK, 32);
+    assert.equal(client.FLAG2_RESTORE_SYS, 64);
     const pkt = client.packAsk({ on: true, preset: 4, outputMode: 5, wakeOk: true });
     assert.equal(pkt.length, 48);
     assert.equal(pkt.readUInt8(26), 4);
     assert.equal(pkt.readUInt8(27), 5);
     assert.ok((pkt.readUInt8(46) & client.FLAG2_WAKE_OK) === client.FLAG2_WAKE_OK);
+    const pktRestore = client.packAsk({ on: false, outputMode: 0, restoreSys: true });
+    assert.ok((pktRestore.readUInt8(46) & client.FLAG2_RESTORE_SYS) === client.FLAG2_RESTORE_SYS);
     const pktDef = client.packAsk({ on: true });
     assert.equal(pktDef.readUInt8(26), 4, 'default preset must be 4 (B47 Warm)');
 
@@ -1871,9 +1905,10 @@ test('v0.5.5 B47 Warm preset, FLAG2_WAKE_OK gating, resetDefaults, and Debug tab
     assert.equal(vals.volume, 55);
     assert.equal(vals.max_torque, 528);
 
-    // 3. Debug tab renders 5 chrome tiles including btn_reset within panel bounds (GPU + SW)
+    // 3. Debug tab renders 6 chrome tiles including btn_reset and btn_restore_sys within panel bounds (GPU + SW)
     const noop = () => {};
     let resetClicked = 0;
+    let restoreClicked = 0;
     const vm = Object.assign(ctrl.buildViewModel(), { page: 3, engine: { realtime: true, maxBlockUs: 60, underruns: 0, mixedBlocks: 10 } });
     const acts = {
         setPage: noop, toggleSound: noop, cyclePreset: noop, runDemo: noop,
@@ -1882,7 +1917,8 @@ test('v0.5.5 B47 Warm preset, FLAG2_WAKE_OK gating, resetDefaults, and Debug tab
         toggleLogic7: noop, toggleAutoMode: noop, toggleStraightPipe: noop,
         cycleBloom: noop, cycleCut: noop, refreshRoute: noop,
         openAndRunProbe: noop, runChannelPing: noop, toggleWifiLog: noop,
-        resetDefaults: () => { resetClicked += 1; }
+        resetDefaults: () => { resetClicked += 1; },
+        requestSystemRestore: () => { restoreClicked += 1; }
     };
     const origTile = MGU22.drawClimateChromeTile;
     const seenTiles = [];
@@ -1893,12 +1929,19 @@ test('v0.5.5 B47 Warm preset, FLAG2_WAKE_OK gating, resetDefaults, and Debug tab
     try {
         const rec = new Recorder(1600, 520);
         uiMgu22.render(rec, null, vm, acts);
-        assert.equal(seenTiles.length, 5);
+        assert.equal(seenTiles.length, 6);
         const resetTile = seenTiles.find((ti) => ti.key === 'btn_reset');
         assert.ok(resetTile, 'Debug tab must render btn_reset tile');
         assert.equal(resetTile.title, 'RESET');
         resetTile.onClick();
         assert.equal(resetClicked, 1);
+
+        const restoreTile = seenTiles.find((ti) => ti.key === 'btn_restore_sys');
+        assert.ok(restoreTile, 'Debug tab must render btn_restore_sys tile');
+        assert.equal(restoreTile.title, 'ROLLBACK');
+        restoreTile.onClick();
+        assert.equal(restoreClicked, 1);
+
         const pan = MGU22.LAYOUT.panel;
         const innerLeft = pan.x + pan.padX;
         const innerRight = pan.x + pan.w - pan.padX;
@@ -1911,6 +1954,169 @@ test('v0.5.5 B47 Warm preset, FLAG2_WAKE_OK gating, resetDefaults, and Debug tab
         assert.equal(swCv.w, 1600);
     } finally {
         MGU22.drawClimateChromeTile = origTile;
+    }
+});
+
+test('v0.5.6 restoreIfRequested(), signature guards, SHA-256 backup restore, and 2-tap requestSystemRestore()', async () => {
+    const crypto = require('crypto');
+    const boot = require(path.join(ROOT, 'native', 'asd20d-engine', 'systemd', 'asd20d-smartx-boot.js'));
+    const mainMod = require(path.join(APP_DIR, 'main.js'));
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'asd20d_restore_'));
+    try {
+        const stateFile = path.join(tmpRoot, 'var', 'smartx-state.json');
+        const runDir = path.join(tmpRoot, 'run', 'asd20d-smartx');
+        const ctrlDir = path.join(tmpRoot, 'run', 'asd20d-ctrl');
+        const reqFile = path.join(ctrlDir, 'restore-request');
+        const systemdDir = path.join(tmpRoot, 'etc', 'systemd', 'system');
+        const legacyConf = path.join(tmpRoot, 'etc', 'asd20d-smartx-plugin.conf');
+        const bakDir = path.join(tmpRoot, 'bak');
+        const targetBin = path.join(tmpRoot, 'usr', 'share', 'SmartXMGU.bin');
+        const badTargetBin = path.join(tmpRoot, 'usr', 'share', 'Bad.bin');
+        const shmPath = path.join(tmpRoot, 'shm', 'asd20d_smartx_shm');
+        const bootIdFile = path.join(tmpRoot, 'boot_id');
+
+        fs.mkdirSync(path.join(runDir, 'plugins'), { recursive: true });
+        fs.mkdirSync(ctrlDir, { recursive: true });
+        fs.mkdirSync(path.join(systemdDir, 'alsaroutingadapters.service.d'), { recursive: true });
+        fs.mkdirSync(path.join(systemdDir, 'avbsourcesinkcontroller.service.d'), { recursive: true });
+        fs.mkdirSync(bakDir, { recursive: true });
+        fs.mkdirSync(path.dirname(targetBin), { recursive: true });
+        fs.mkdirSync(path.dirname(shmPath), { recursive: true });
+        fs.writeFileSync(bootIdFile, 'boot-restore-test\n');
+
+        // Seed runtime overrides, SHM, ASD-signed drop-in, non-ASD drop-in, legacy conf, and backups
+        for (const fn of ['alsaroutingadapters.env', 'avbsourcesinkcontroller.env', 'SmartXMGU.bin', 'AVBSourceSinkMGU.bin', 'plugin.conf']) {
+            fs.writeFileSync(path.join(runDir, fn), 'x');
+        }
+        fs.writeFileSync(path.join(runDir, 'plugins', 'libasd20d_smartx_plugin.so'), 'elf');
+        const shmBuf = Buffer.alloc(256);
+        shmBuf.writeUInt32LE(0x58534441, 0);
+        shmBuf.writeUInt32LE(1, 4);
+        shmBuf.writeUInt32LE(256, 8);
+        shmBuf.writeUInt32LE(10, 16);
+        shmBuf.writeUInt8(1, 56);
+        fs.writeFileSync(shmPath, shmBuf);
+
+        const asdDropin1 = path.join(systemdDir, 'alsaroutingadapters.service.d', '60-asd20d.conf');
+        const otherDropin1 = path.join(systemdDir, 'alsaroutingadapters.service.d', '99-oem.conf');
+        const asdDropin2 = path.join(systemdDir, 'avbsourcesinkcontroller.service.d', '60-asd20d.conf');
+        fs.writeFileSync(asdDropin1, '# ASD-20D SmartX drop-in\n[Service]\n');
+        fs.writeFileSync(otherDropin1, '# OEM drop-in\n[Service]\n');
+        fs.writeFileSync(asdDropin2, '# ASD-20D AVB drop-in\n[Service]\n');
+        fs.writeFileSync(legacyConf, 'wrap_type=mgu.mixer\nshm_path=/dev/shm/asd20d_smartx_shm\n');
+
+        const origBytes = Buffer.from('OEM_SMARTX_PROTOBUF_ORIG');
+        const origSha = crypto.createHash('sha256').update(origBytes).digest('hex');
+        fs.writeFileSync(path.join(bakDir, 'SmartXMGU.bin'), origBytes);
+        fs.writeFileSync(targetBin, Buffer.from('PATCHED_BYTES'));
+        fs.writeFileSync(path.join(bakDir, 'Bad.bin'), Buffer.from('CORRUPTED'));
+        fs.writeFileSync(badTargetBin, Buffer.from('KEEP_ME'));
+        fs.writeFileSync(path.join(bakDir, 'backup-manifest.json'), JSON.stringify({
+            files: [
+                { name: 'SmartXMGU.bin', targetPath: targetBin, origSha256: origSha },
+                { name: 'Bad.bin', targetPath: badTargetBin, origSha256: 'deadbeef' }
+            ]
+        }));
+
+        const sysCalls = [];
+        const rOpts = {
+            stateFile, runDir, shmPath, bootIdFile,
+            restoreRequestFile: reqFile, systemdDir, legacyPluginConf: legacyConf,
+            backupDirs: [bakDir],
+            systemctlRun: (args) => { sysCalls.push(args); return ''; }
+        };
+
+        // 1. No-op when request file absent
+        assert.deepEqual(boot.restoreIfRequested(rOpts), { requested: false });
+        assert.equal(fs.existsSync(asdDropin1), true);
+        assert.equal(sysCalls.length, 0);
+
+        // 2. Full restore when trigger present
+        fs.writeFileSync(reqFile, 'restore\n');
+        const out = boot.restoreIfRequested(rOpts);
+        assert.equal(out.requested, true);
+        const res = out.result;
+        assert.equal(res.restored, true);
+        assert.equal(res.enabled, false);
+        assert.equal(res.disabledReason, 'user_system_restore');
+        assert.equal(res.rebootRecommended, true);
+        assert.equal(res.daemonReloaded, true);
+        assert.equal(fs.existsSync(reqFile), false);
+        assert.equal(fs.existsSync(shmPath), false);
+        assert.equal(fs.existsSync(path.join(runDir, 'alsaroutingadapters.env')), false);
+        assert.equal(fs.existsSync(path.join(runDir, 'plugins')), false);
+        assert.equal(fs.existsSync(asdDropin1), false, 'ASD drop-in must be removed');
+        assert.equal(fs.existsSync(otherDropin1), true, 'Non-ASD OEM drop-in must be preserved');
+        assert.equal(fs.existsSync(asdDropin2), false, 'ASD AVB drop-in must be removed');
+        assert.equal(fs.existsSync(path.dirname(asdDropin2)), false, 'Empty drop-in dir should be removed');
+        assert.equal(fs.existsSync(legacyConf), false, 'Legacy ASD plugin conf must be removed');
+        assert.deepEqual(fs.readFileSync(targetBin), origBytes, 'Valid SHA-256 backup must be restored byte-exact');
+        assert.deepEqual(fs.readFileSync(badTargetBin), Buffer.from('KEEP_ME'), 'Tampered backup must NOT overwrite target');
+        assert.equal(res.restoredBackups.length, 1);
+        assert.equal(res.restoreErrors.length, 1);
+        assert.deepEqual(sysCalls, [['daemon-reload']], 'MUST only run daemon-reload, never restart OEM daemons');
+
+        // 3. Subsequent prepare() preserves user_system_restore even if state version differs
+        const stObj = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+        stObj.version = '0.5.0';
+        fs.writeFileSync(stateFile, JSON.stringify(stObj));
+        const prepAfter = boot.prepare(Object.assign({}, rOpts, {
+            safeModeFile: path.join(tmpRoot, 'no-safe'),
+            safeModeLifted: path.join(tmpRoot, 'no-lift')
+        }));
+        assert.equal(prepAfter.enabled, false);
+        assert.equal(prepAfter.reason, 'user_system_restore');
+        assert.equal(prepAfter.restored, true);
+        assert.equal(prepAfter.rebootRecommended, false);
+
+        // 4. main.js 2-tap requestSystemRestore() confirmation + fallback file + status poll
+        const sent = [];
+        let disconnected = 0;
+        const vals = { output_mode: 5, preset: 1, straight_pipe: true, volume: 85 };
+        const fakeCtrlDir = path.join(tmpRoot, 'run', 'asd20d-ctrl');
+        fs.mkdirSync(fakeCtrlDir, { recursive: true });
+        const ctrl = mainMod.createController(
+            { settings: { get: (k) => vals[k], set: (k, v) => { vals[k] = v; } }, ui: { image() {} }, signals: {} },
+            {
+                engine: { connected: true, lastError: '', start() {}, close() {}, send(a) { sent.push(a); } },
+                route: {
+                    ownedId: 42, state: 'joined', busy: false,
+                    recoverStale() { return Promise.resolve(); },
+                    inspect() { return Promise.resolve(); },
+                    connect() {},
+                    disconnect() { disconnected += 1; return Promise.resolve(); }
+                },
+                probeOpts: { root: tmpRoot }
+            }
+        );
+        ctrl.actions.toggleSound();
+        sent.length = 0;
+
+        // 1st tap: arms confirm, does NOT send restore flag
+        ctrl.actions.requestSystemRestore();
+        assert.equal(ctrl.buildViewModel().restoreState, 'confirm');
+        assert.equal(sent.length, 0);
+        assert.equal(disconnected, 0);
+
+        // 2nd tap: stops sound, disconnects route, resets defaults/output_mode, sends FLAG2_RESTORE_SYS
+        ctrl.actions.requestSystemRestore();
+        assert.equal(ctrl.buildViewModel().restoreState, 'pending');
+        assert.equal(ctrl.getState().soundOn, false);
+        assert.equal(disconnected, 1);
+        assert.equal(vals.output_mode, 0);
+        assert.equal(vals.preset, 4);
+        assert.equal(vals.straight_pipe, false);
+        assert.ok(sent.some((a) => (a.flags2 & client.FLAG2_RESTORE_SYS) === client.FLAG2_RESTORE_SYS));
+        assert.equal(fs.existsSync(path.join(fakeCtrlDir, 'restore-request')), true);
+
+        // Start briefly so tickTimer reads status.json (restored: true) -> 'done'
+        await ctrl.start();
+        await new Promise((resolve) => setTimeout(resolve, 180));
+        await ctrl.stop();
+        assert.equal(ctrl.buildViewModel().restoreState, 'done');
+        assert.ok(/restored/i.test(ctrl.buildViewModel().restoreMsg));
+    } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
 });
 

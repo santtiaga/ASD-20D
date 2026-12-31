@@ -21,10 +21,11 @@
 // Strictly Node 8 / ES2017 compatible (zero external dependencies).
 
 var childProcess = require('child_process');
+var crypto = require('crypto');
 var fs = require('fs');
 var path = require('path');
 
-var VERSION = '0.5.5';
+var VERSION = '0.5.6';
 
 var SHM_SIZE = 256;
 var SHM_MAGIC = 0x58534441; // "ADSX" LE
@@ -32,6 +33,8 @@ var SHM_VERSION = 1;
 var SHM_OFF_MAGIC = 0;
 var SHM_OFF_VERSION = 4;
 var SHM_OFF_STRUCT_SIZE = 8;
+var SHM_OFF_ASK_SEQ = 16;
+var SHM_OFF_ASK_ON = 56;
 var SHM_OFF_PEDAL_PCT = 69;    // offsetof(AsdSmartxShm, ask) + offsetof(AsdAsk, pedal_pct)
 var SHM_OFF_BOOST_002BAR = 70; // offsetof(AsdSmartxShm, ask) + offsetof(AsdAsk, boost_002bar)
 var SHM_OFF_GEAR = 71;         // offsetof(AsdSmartxShm, ask) + offsetof(AsdAsk, gear)
@@ -50,19 +53,27 @@ var DEFAULT_PATHS = {
     bootIdFile: '/proc/sys/kernel/random/boot_id',
     passwdFile: '/etc/passwd',
     groupFile: '/etc/group',
-    procDir: '/proc'
+    procDir: '/proc',
+    restoreRequestFile: '/run/asd20d-ctrl/restore-request',
+    systemdDir: '/etc/systemd/system',
+    legacyPluginConf: '/etc/asd20d-smartx-plugin.conf',
+    backupDirs: ['/var/opt/asd20d-engine/backup', '/var/opt/asd20d-engine/lowlat-backup']
 };
 
 var DEFAULT_STATE = {
     version: '',
     enabled: true,
-    lowlatProfile: 'fast',
+    lowlatProfile: 'off',
     maxMixGain: 0.70,
     unconfirmedBoots: 0,
     lastBootId: '',
     confirmedBootId: '',
     disabledReason: ''
 };
+
+function defaultSystemctlRun(args) {
+    return childProcess.execFileSync('systemctl', args, { encoding: 'utf8', timeout: 5000 });
+}
 
 function resolveOpts(opts) {
     var o = opts || {};
@@ -82,8 +93,13 @@ function resolveOpts(opts) {
         passwdFile: o.passwdFile || DEFAULT_PATHS.passwdFile,
         groupFile: o.groupFile || DEFAULT_PATHS.groupFile,
         procDir: o.procDir || DEFAULT_PATHS.procDir,
+        restoreRequestFile: o.restoreRequestFile || DEFAULT_PATHS.restoreRequestFile,
+        systemdDir: o.systemdDir || DEFAULT_PATHS.systemdDir,
+        legacyPluginConf: o.legacyPluginConf || DEFAULT_PATHS.legacyPluginConf,
+        backupDirs: Array.isArray(o.backupDirs) ? o.backupDirs : DEFAULT_PATHS.backupDirs.slice(),
         patcherMod: o.patcherMod || null,
         systemctlShow: typeof o.systemctlShow === 'function' ? o.systemctlShow : defaultSystemctlShow,
+        systemctlRun: typeof o.systemctlRun === 'function' ? o.systemctlRun : defaultSystemctlRun,
         chownFn: typeof o.chownFn === 'function' ? o.chownFn : null,
         nowIso: typeof o.nowIso === 'function' ? o.nowIso : function () { return new Date().toISOString(); }
     };
@@ -584,21 +600,32 @@ function prepare(opts) {
         return writeStatus(cfg.runDir, status, f);
     }
 
-    // 1b. Reset boot-guard strikes on version upgrade (unless manually disabled).
-    if (state.version !== VERSION && state.disabledReason !== 'manual_disable') {
+    // 1b. Reset boot-guard strikes on version upgrade (unless manually disabled or restored to stock).
+    if (state.version !== VERSION &&
+        state.disabledReason !== 'manual_disable' &&
+        state.disabledReason !== 'user_system_restore') {
+        var prevVersion = state.version;
         state.version = VERSION;
         state.enabled = true;
         state.unconfirmedBoots = 0;
         state.disabledReason = '';
+        if (!prevVersion || /^0\.[0-4]\.|^0\.5\.[0-5]$/.test(prevVersion)) {
+            state.lowlatProfile = 'off';
+            status.lowlatProfile = 'off';
+        }
         saveState(cfg.stateFile, state, f);
         status.enabled = true;
         status.unconfirmedBoots = 0;
         status.disabledReason = '';
     }
 
-    // 2. Respect explicit disable or prior auto-disable.
+    // 2. Respect explicit disable, user system restore, or prior auto-disable.
     if (!state.enabled) {
         status.reason = state.disabledReason || 'disabled';
+        if (state.disabledReason === 'user_system_restore') {
+            status.restored = true;
+            status.rebootRecommended = false;
+        }
         return writeStatus(cfg.runDir, status, f);
     }
 
@@ -688,6 +715,9 @@ function prepare(opts) {
             smartxBinPath = cfg.oemSmartxBin;
             avbssBinPath = cfg.oemAvbssBin;
         }
+    } else {
+        unlinkIfExists(path.join(cfg.runDir, 'SmartXMGU.bin'), f);
+        unlinkIfExists(path.join(cfg.runDir, 'AVBSourceSinkMGU.bin'), f);
     }
     status.paths.smartxBin = smartxBinPath;
     status.paths.avbssBin = avbssBinPath;
@@ -796,6 +826,7 @@ function setEnabled(profileArg, opts) {
     if (prof !== 'fast' && prof !== 'ultra' && prof !== 'off') {
         throw new Error('invalid lowlat profile: ' + prof + ' (expected fast|ultra|off)');
     }
+    state.version = VERSION;
     state.enabled = true;
     state.lowlatProfile = prof;
     state.unconfirmedBoots = 0;
@@ -833,6 +864,223 @@ function disarm(opts) {
     return { disarmed: true };
 }
 
+function sha256Hex(buf) {
+    return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function removeFileIfExists(p, removedFiles, fsMod) {
+    var f = fsMod || fs;
+    try {
+        if (f.existsSync(p)) {
+            f.unlinkSync(p);
+            removedFiles.push(p);
+            return true;
+        }
+    } catch (e) {}
+    return false;
+}
+
+function removeDirIfEmpty(dirPath, fsMod) {
+    var f = fsMod || fs;
+    try {
+        if (!f.existsSync(dirPath)) return false;
+        var entries = f.readdirSync(dirPath);
+        if (entries.length === 0) {
+            f.rmdirSync(dirPath);
+            return true;
+        }
+    } catch (e) {}
+    return false;
+}
+
+function zeroShmAskOn(shmPath, fsMod) {
+    var f = fsMod || fs;
+    var fd = -1;
+    try {
+        if (!f.existsSync(shmPath)) return;
+        fd = f.openSync(shmPath, 'r+');
+        var hdr = Buffer.alloc(SHM_SIZE);
+        var got = f.readSync(fd, hdr, 0, SHM_SIZE, 0);
+        if (got >= 60 &&
+            hdr.readUInt32LE(SHM_OFF_MAGIC) === SHM_MAGIC &&
+            hdr.readUInt32LE(SHM_OFF_VERSION) === SHM_VERSION) {
+            var seqBuf = Buffer.alloc(4);
+            var curSeq = hdr.readUInt32LE(SHM_OFF_ASK_SEQ) >>> 0;
+            var nextSeq = ((curSeq & ~1) + 2) >>> 0;
+            seqBuf.writeUInt32LE(nextSeq, 0);
+            var zeroByte = Buffer.alloc(1);
+            zeroByte[0] = 0;
+            f.writeSync(fd, zeroByte, 0, 1, SHM_OFF_ASK_ON);
+            f.writeSync(fd, seqBuf, 0, 4, SHM_OFF_ASK_SEQ);
+        }
+    } catch (e) {
+    } finally {
+        if (fd >= 0) {
+            try { f.closeSync(fd); } catch (e2) {}
+        }
+    }
+}
+
+function restoreSystem(opts) {
+    var cfg = resolveOpts(opts);
+    var f = cfg.fsMod;
+    var at = cfg.nowIso();
+    var bootId = readBootId(cfg.bootIdFile, f);
+    var removedFiles = [];
+    var restoredBackups = [];
+    var restoreErrors = [];
+
+    // 1. Remove trigger request file if present.
+    unlinkIfExists(cfg.restoreRequestFile, f);
+
+    // 2. Persist disabled state so subsequent boots stay 100% stock BMW.
+    var state = loadState(cfg.stateFile, f);
+    state.version = VERSION;
+    state.enabled = false;
+    state.unconfirmedBoots = 0;
+    state.disabledReason = 'user_system_restore';
+    saveState(cfg.stateFile, state, f);
+
+    // 3. Silence any active in-memory plugin (ask.on=0) and unlink SHM bridge.
+    if (f.existsSync(cfg.shmPath)) {
+        zeroShmAskOn(cfg.shmPath, f);
+        removeFileIfExists(cfg.shmPath, removedFiles, f);
+    }
+
+    // 4. Remove runtime tmpfs override files and isolated plugin copy.
+    var runtimeFiles = [
+        'alsaroutingadapters.env',
+        'avbsourcesinkcontroller.env',
+        'SmartXMGU.bin',
+        'AVBSourceSinkMGU.bin',
+        'plugin.conf'
+    ];
+    for (var ri = 0; ri < runtimeFiles.length; ri++) {
+        removeFileIfExists(path.join(cfg.runDir, runtimeFiles[ri]), removedFiles, f);
+    }
+    var pluginsDir = path.join(cfg.runDir, 'plugins');
+    removeFileIfExists(path.join(pluginsDir, 'libasd20d_smartx_plugin.so'), removedFiles, f);
+    removeDirIfEmpty(pluginsDir, f);
+
+    // 5. Remove systemd drop-ins ONLY if they carry the '# ASD-20D' signature.
+    var dropinUnits = ['alsaroutingadapters.service.d', 'avbsourcesinkcontroller.service.d'];
+    for (var di = 0; di < dropinUnits.length; di++) {
+        var unitDropinDir = path.join(cfg.systemdDir, dropinUnits[di]);
+        var dropinPath = path.join(unitDropinDir, '60-asd20d.conf');
+        try {
+            if (f.existsSync(dropinPath)) {
+                var txt = String(f.readFileSync(dropinPath, 'utf8') || '');
+                if (txt.indexOf('# ASD-20D') >= 0) {
+                    f.unlinkSync(dropinPath);
+                    removedFiles.push(dropinPath);
+                    removeDirIfEmpty(unitDropinDir, f);
+                }
+            }
+        } catch (dropErr) {
+            restoreErrors.push(dropinPath + ': ' + String(dropErr && dropErr.message ? dropErr.message : dropErr));
+        }
+    }
+
+    // 6. Remove legacy /etc/asd20d-smartx-plugin.conf ONLY if it references asd20d.
+    try {
+        if (cfg.legacyPluginConf && f.existsSync(cfg.legacyPluginConf)) {
+            var legTxt = String(f.readFileSync(cfg.legacyPluginConf, 'utf8') || '');
+            if (/asd20d/i.test(legTxt)) {
+                f.unlinkSync(cfg.legacyPluginConf);
+                removedFiles.push(cfg.legacyPluginConf);
+            }
+        }
+    } catch (legErr) {
+        restoreErrors.push(cfg.legacyPluginConf + ': ' + String(legErr && legErr.message ? legErr.message : legErr));
+    }
+
+    // 7. Restore any SHA-256-verified low-latency protobuf backups from disk.
+    for (var bi = 0; bi < cfg.backupDirs.length; bi++) {
+        var bDir = cfg.backupDirs[bi];
+        var manifestPath = path.join(bDir, 'backup-manifest.json');
+        if (!f.existsSync(manifestPath)) continue;
+        var manifest;
+        try {
+            manifest = JSON.parse(f.readFileSync(manifestPath, 'utf8'));
+        } catch (mErr) {
+            restoreErrors.push(manifestPath + ': ' + String(mErr && mErr.message ? mErr.message : mErr));
+            continue;
+        }
+        var files = manifest && Array.isArray(manifest.files) ? manifest.files : [];
+        for (var fi = 0; fi < files.length; fi++) {
+            var entry = files[fi];
+            if (!entry || !entry.name || !entry.targetPath) continue;
+            var bakPath = path.join(bDir, entry.name);
+            try {
+                if (!f.existsSync(bakPath)) {
+                    restoreErrors.push(bakPath + ': missing backup file');
+                    continue;
+                }
+                var bakBuf = f.readFileSync(bakPath);
+                if (entry.origSha256) {
+                    var actualSha = sha256Hex(bakBuf);
+                    if (actualSha !== entry.origSha256) {
+                        restoreErrors.push(bakPath + ': sha256 mismatch (' + actualSha.slice(0, 12) + ' != ' + String(entry.origSha256).slice(0, 12) + ')');
+                        continue;
+                    }
+                }
+                ensureDir(path.dirname(entry.targetPath), 0o755, f);
+                f.writeFileSync(entry.targetPath, bakBuf);
+                restoredBackups.push({
+                    name: entry.name,
+                    targetPath: entry.targetPath,
+                    origSha256: entry.origSha256 || sha256Hex(bakBuf)
+                });
+            } catch (fErr) {
+                restoreErrors.push(entry.targetPath + ': ' + String(fErr && fErr.message ? fErr.message : fErr));
+            }
+        }
+    }
+
+    // 8. Reload systemd manager ONLY (NEVER restart alsaroutingadapters / avbsourcesinkcontroller).
+    var daemonReloaded = false;
+    try {
+        cfg.systemctlRun(['daemon-reload']);
+        daemonReloaded = true;
+    } catch (srErr) {
+        restoreErrors.push('systemctl daemon-reload: ' + String(srErr && srErr.message ? srErr.message : srErr));
+    }
+
+    // 9. Persist restore report to status.json for UI confirmation.
+    var status = {
+        version: VERSION,
+        at: at,
+        bootId: bootId,
+        armed: false,
+        pluginLoaded: false,
+        confirmed: false,
+        lowlatProfile: state.lowlatProfile,
+        lowlatApplied: false,
+        shmInitialized: false,
+        unconfirmedBoots: 0,
+        enabled: false,
+        restored: true,
+        restoredAt: at,
+        disabledReason: 'user_system_restore',
+        reason: 'user_system_restore',
+        rebootRecommended: true,
+        removedFiles: removedFiles,
+        restoredBackups: restoredBackups,
+        restoreErrors: restoreErrors,
+        daemonReloaded: daemonReloaded
+    };
+    return writeStatus(cfg.runDir, status, f);
+}
+
+function restoreIfRequested(opts) {
+    var cfg = resolveOpts(opts);
+    if (!cfg.fsMod.existsSync(cfg.restoreRequestFile)) {
+        return { requested: false };
+    }
+    var result = restoreSystem(opts);
+    return { requested: true, result: result };
+}
+
 function getStatus(opts) {
     var cfg = resolveOpts(opts);
     return {
@@ -862,6 +1110,19 @@ function runCli(argv) {
         }
         return 0;
     }
+    if (cmd === 'restore') {
+        console.log(JSON.stringify(restoreSystem(), null, 2));
+        return 0;
+    }
+    if (cmd === 'restore-if-requested') {
+        try {
+            var rr = restoreIfRequested();
+            console.log(JSON.stringify(rr));
+        } catch (err3) {
+            console.error('asd20d-smartx-boot restore-if-requested warning: ' + String(err3 && err3.message ? err3.message : err3));
+        }
+        return 0;
+    }
     if (cmd === 'status') {
         console.log(JSON.stringify(getStatus(), null, 2));
         return 0;
@@ -878,7 +1139,7 @@ function runCli(argv) {
         console.log(JSON.stringify(disarm(), null, 2));
         return 0;
     }
-    console.error('Usage: asd20d-smartx-boot.js <prepare|confirm|status|enable [fast|ultra|off]|disable|disarm>');
+    console.error('Usage: asd20d-smartx-boot.js <prepare|confirm|status|enable [fast|ultra|off]|disable|disarm|restore|restore-if-requested>');
     return 1;
 }
 
@@ -905,6 +1166,8 @@ module.exports = {
     setEnabled: setEnabled,
     setDisabled: setDisabled,
     disarm: disarm,
+    restoreSystem: restoreSystem,
+    restoreIfRequested: restoreIfRequested,
     getStatus: getStatus,
     runCli: runCli
 };

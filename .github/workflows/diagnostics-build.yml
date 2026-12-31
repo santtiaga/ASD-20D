@@ -56,7 +56,7 @@ jobs:
             echo "Native prebuilt files are already up to date."
           else
             git commit -m "Update generated native prebuilt binaries [skip ci]"
-            git push
+            git push origin HEAD:main
           fi
 
       - name: Upload diagnostic build artifacts

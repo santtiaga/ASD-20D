@@ -895,18 +895,18 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     }
 });
 
-test('mgu-repo.json v0.5.4 schema: 1 integrity, app v0.5.4, engine v0.5.4, on-car oap-sdk build, and renderd tools', () => {
+test('mgu-repo.json v0.5.5 schema: 1 integrity, app v0.5.5, engine v0.5.5, on-car oap-sdk build, and renderd tools', () => {
     const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
     const appJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
     assert.equal(repo.schema, 1);
-    assert.equal(appJson.version, '0.5.4');
-    assert.equal(appJson.requires['asd20d-engine'], '0.5.4');
+    assert.equal(appJson.version, '0.5.5');
+    assert.equal(appJson.requires['asd20d-engine'], '0.5.5');
     const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
     const appComp = repo.components.find((c) => c.id === 'asd20d');
     assert.ok(engineComp && appComp);
-    assert.equal(engineComp.version, '0.5.4');
+    assert.equal(engineComp.version, '0.5.5');
     assert.equal(appComp.requires['mgu-deploy'], '0.6.1');
-    assert.equal(appComp.requires['asd20d-engine'], '0.5.4');
+    assert.equal(appComp.requires['asd20d-engine'], '0.5.5');
     assert.equal(appComp.requires['idrive7-renderd'], '2.1.19');
     assert.equal(appComp.requires['mgu-inputgate'], '1.1.0');
     assert.equal(appComp.build.python, 'kit/tools/build.py');
@@ -917,7 +917,7 @@ test('mgu-repo.json v0.5.4 schema: 1 integrity, app v0.5.4, engine v0.5.4, on-ca
     assert.ok(fs.existsSync(path.join(ROOT, 'kit', 'renderd', 'prebuilt', 'mgu-renderd')));
 });
 
-test('asd20d-engine v0.5.4 systemd units, drop-ins, component.json, postInstall, fw helper, and ELF ABI compatibility for MGU', () => {
+test('asd20d-engine v0.5.5 systemd units, drop-ins, component.json, postInstall, fw helper, and ELF ABI compatibility for MGU', () => {
     const { execFileSync } = require('child_process');
     const prebuiltDir = path.join(ROOT, 'native', 'asd20d-engine', 'prebuilt');
     const svc = fs.readFileSync(path.join(prebuiltDir, 'asd20d-engine.service'), 'utf8');
@@ -937,7 +937,7 @@ test('asd20d-engine v0.5.4 systemd units, drop-ins, component.json, postInstall,
     assert.ok(bootSvc.includes('ExecStart=-/usr/bin/node /var/opt/asd20d-engine/current/asd20d-smartx-boot.js prepare'));
 
     const comp = JSON.parse(fs.readFileSync(path.join(prebuiltDir, 'component.json'), 'utf8'));
-    assert.equal(comp.version, '0.5.4');
+    assert.equal(comp.version, '0.5.5');
     assert.notEqual(comp.keepRunning, true, 'component.json must not set keepRunning: true');
     assert.ok(Array.isArray(comp.postInstall) && comp.postInstall.includes('asd20d-engine-postinstall.sh'));
     for (const reqFile of ['asd20d-engine', 'libasd20d_smartx_plugin.so', 'asd20d-smartx-boot.js', 'mgu-lowlat-patch.js', 'asd20d-fw.sh']) {
@@ -1580,7 +1580,7 @@ test('asd20d-smartx-boot.js prepare/confirm, SHM pre-init, isolated plugins dir,
 
         // 1. Happy path prepare()
         const st1 = boot.prepare(makeOpts());
-        assert.equal(st1.version, '0.5.4');
+        assert.equal(st1.version, '0.5.5');
         assert.equal(st1.armed, true);
         assert.equal(st1.reason, 'armed');
         assert.equal(st1.lowlatApplied, true);
@@ -1600,10 +1600,12 @@ test('asd20d-smartx-boot.js prepare/confirm, SHM pre-init, isolated plugins dir,
         assert.deepEqual(fs.readFileSync(plugCopyPath), fakeElf);
         assert.equal(st1.paths.pluginFile, plugCopyPath);
 
-        // Verify plugin.conf & SHM 256-byte header
+        // Verify plugin.conf & SHM 256-byte header (mode 0664 for read-only OAP diagnostics)
         const plugConf = fs.readFileSync(path.join(runDir, 'plugin.conf'), 'utf8');
         assert.ok(plugConf.includes('orig_plugin=' + oemPlugin));
         assert.ok(plugConf.includes('shm_path=' + shmPath));
+        const shmStat = fs.statSync(shmPath);
+        assert.equal(shmStat.mode & 0o777, 0o664);
         const shmBuf = fs.readFileSync(shmPath);
         assert.equal(shmBuf.length, 256);
         assert.equal(shmBuf.readUInt32LE(0), 0x58534441);
@@ -1770,7 +1772,7 @@ test('readSmartxShmSnapshot() and main.js merge live 256-byte SHM diagnostics in
         buf.write('mgu.mixer', 156, 'utf8');
         buf.write('MGU_GW_1_SINK_CF_48_MULTICHANNEL_mix', 188, 'utf8');
         fs.writeFileSync(shmFile, buf);
-        fs.writeFileSync(statusFile, JSON.stringify({ version: '0.5.4', armed: true, pluginLoaded: true, confirmed: true }));
+        fs.writeFileSync(statusFile, JSON.stringify({ version: '0.5.5', armed: true, pluginLoaded: true, confirmed: true }));
 
         const snap = boot.readSmartxShmSnapshot(shmFile, fs);
         assert.equal(snap.valid, true);
@@ -1818,7 +1820,7 @@ test('readSmartxShmSnapshot() and main.js merge live 256-byte SHM diagnostics in
             );
             assert.ok(typeof capturedGetSmartx === 'function');
             const merged = JSON.parse(capturedGetSmartx());
-            assert.equal(merged.version, '0.5.4');
+            assert.equal(merged.version, '0.5.5');
             assert.equal(merged.shm.valid, true);
             assert.equal(merged.shm.stat.mixedBlocks, 42);
             assert.equal(merged.shm.stat.diagFlags, 0xc3);
@@ -1830,6 +1832,85 @@ test('readSmartxShmSnapshot() and main.js merge live 256-byte SHM diagnostics in
         }
     } finally {
         fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+});
+
+test('v0.5.5 B47 Warm preset, FLAG2_WAKE_OK gating, resetDefaults, and Debug tab RESET button', () => {
+    const mainMod = require(path.join(APP_DIR, 'main.js'));
+    const MGU22 = require(path.join(APP_DIR, 'mgu22_theme.js'));
+
+    // 1. client.packAsk preset=4 & wakeOk=true
+    assert.equal(client.FLAG2_WAKE_OK, 32);
+    const pkt = client.packAsk({ on: true, preset: 4, outputMode: 5, wakeOk: true });
+    assert.equal(pkt.length, 48);
+    assert.equal(pkt.readUInt8(26), 4);
+    assert.equal(pkt.readUInt8(27), 5);
+    assert.ok((pkt.readUInt8(46) & client.FLAG2_WAKE_OK) === client.FLAG2_WAKE_OK);
+    const pktDef = client.packAsk({ on: true });
+    assert.equal(pktDef.readUInt8(26), 4, 'default preset must be 4 (B47 Warm)');
+
+    // 2. main.js PRESET_NAMES, resetDefaults, and Mode 5 FLAG2_WAKE_OK gating
+    assert.equal(mainMod.PRESET_NAMES[4], 'B47 Warm');
+    const vals = { output_mode: 5, preset: 1, straight_pipe: true, volume: 90 };
+    const fakeRoute = { ownedId: 0, state: 'idle', busy: false, connect() {}, disconnect() {} };
+    const ctrl = mainMod.createController(
+        { settings: { get: (k) => vals[k], set: (k, v) => { vals[k] = v; } }, ui: { image() {} }, signals: {} },
+        { engine: { connected: true, lastError: '', start() {}, close() {}, send() {} }, route: fakeRoute }
+    );
+    ctrl.actions.toggleSound();
+    const askNoRoute = ctrl.buildAsk(0, 0.05, 0, 0, 0);
+    assert.equal((askNoRoute.flags2 & client.FLAG2_WAKE_OK), 0, 'FLAG2_WAKE_OK must be clear when route is not owned');
+    fakeRoute.ownedId = 77;
+    fakeRoute.state = 'joined';
+    const askWithRoute = ctrl.buildAsk(0, 0.05, 0, 0, 0);
+    assert.equal((askWithRoute.flags2 & client.FLAG2_WAKE_OK), client.FLAG2_WAKE_OK, 'FLAG2_WAKE_OK must be set when Mode 5 route is owned');
+
+    ctrl.actions.resetDefaults();
+    assert.equal(vals.preset, 4);
+    assert.equal(vals.straight_pipe, false);
+    assert.equal(vals.volume, 55);
+    assert.equal(vals.max_torque, 528);
+
+    // 3. Debug tab renders 5 chrome tiles including btn_reset within panel bounds (GPU + SW)
+    const noop = () => {};
+    let resetClicked = 0;
+    const vm = Object.assign(ctrl.buildViewModel(), { page: 3, engine: { realtime: true, maxBlockUs: 60, underruns: 0, mixedBlocks: 10 } });
+    const acts = {
+        setPage: noop, toggleSound: noop, cyclePreset: noop, runDemo: noop,
+        cycleOutput: noop, toggleVolEdit: noop, exitVolEdit: noop,
+        stepVolume: noop, stepHump: noop, stepHigh: noop, stepRearDoor: noop, stepTurbo: noop,
+        toggleLogic7: noop, toggleAutoMode: noop, toggleStraightPipe: noop,
+        cycleBloom: noop, cycleCut: noop, refreshRoute: noop,
+        openAndRunProbe: noop, runChannelPing: noop, toggleWifiLog: noop,
+        resetDefaults: () => { resetClicked += 1; }
+    };
+    const origTile = MGU22.drawClimateChromeTile;
+    const seenTiles = [];
+    MGU22.drawClimateChromeTile = function (cv, t, x, y, icon, title, sub, active, color, opts) {
+        seenTiles.push({ x, w: Math.round(162 * opts.scale), key: opts.key, title, onClick: opts.onClick });
+        return origTile.apply(this, arguments);
+    };
+    try {
+        const rec = new Recorder(1600, 520);
+        uiMgu22.render(rec, null, vm, acts);
+        assert.equal(seenTiles.length, 5);
+        const resetTile = seenTiles.find((ti) => ti.key === 'btn_reset');
+        assert.ok(resetTile, 'Debug tab must render btn_reset tile');
+        assert.equal(resetTile.title, 'RESET');
+        resetTile.onClick();
+        assert.equal(resetClicked, 1);
+        const pan = MGU22.LAYOUT.panel;
+        const innerLeft = pan.x + pan.padX;
+        const innerRight = pan.x + pan.w - pan.padX;
+        for (let i = 0; i < seenTiles.length; i++) {
+            assert.ok(seenTiles[i].x >= innerLeft && seenTiles[i].x + seenTiles[i].w <= innerRight, `tile ${seenTiles[i].key} out of panel bounds (${seenTiles[i].x}..${seenTiles[i].x + seenTiles[i].w} vs ${innerLeft}..${innerRight})`);
+            if (i > 0) assert.ok(seenTiles[i].x > seenTiles[i - 1].x + seenTiles[i - 1].w, `tile ${seenTiles[i].key} overlaps previous`);
+        }
+        const swCv = new Canvas(1600, 520);
+        uiMgu22.render(swCv, null, vm, acts);
+        assert.equal(swCv.w, 1600);
+    } finally {
+        MGU22.drawClimateChromeTile = origTile;
     }
 });
 

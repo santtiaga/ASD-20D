@@ -53,6 +53,8 @@ enum IasAudioCompConfigResult {
     eIasCompConfigOK = 0
 };
 
+/* Binary-verified layout from IasAudioChainEnvironment::IasAudioChainEnvironment() (0x1a23d0)
+ * in libias-audio-smartx.so.4.0.23: sizeof == 0x18 (24 bytes). */
 class IasAudioChainEnvironment {
 public:
     IasAudioChainEnvironment();
@@ -61,6 +63,7 @@ public:
     void setSampleRate(uint32_t sampleRate);
     uint32_t mFrameLength;
     uint32_t mSampleRate;
+    void* mLogContext;
 };
 
 /* Binary-verified layout from IasSimpleAudioStream::setProperties (0x1aa7f0)
@@ -217,6 +220,8 @@ public:
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Winvalid-offsetof"
+static_assert(sizeof(IasAudio::IasAudioChainEnvironment) == 0x18,
+              "IasAudioChainEnvironment size mismatch for SmartX 4.0.23");
 static_assert(sizeof(IasAudio::IasGenericAudioComp) == 0x58,
               "IasGenericAudioComp size mismatch for SmartX 4.0.23");
 static_assert(offsetof(IasAudio::IasGenericAudioComp, mCmdInterface) == 0x08,

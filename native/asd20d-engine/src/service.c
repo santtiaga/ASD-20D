@@ -146,7 +146,7 @@ static void log_msg(const char *msg, const char *detail);
 
 static AsdSmartxShm *setup_smartx_shm(const char *path, const char *drop_user) {
     if (!path || !path[0]) return NULL;
-    int fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0660);
+    int fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0664);
     if (fd < 0) {
         log_msg("smartx shm open failed", strerror(errno));
         return NULL;
@@ -167,7 +167,7 @@ static AsdSmartxShm *setup_smartx_shm(const char *path, const char *drop_user) {
         if (gr) audio_gid = gr->gr_gid;
         (void)fchown(fd, owner_uid, audio_gid);
     }
-    (void)fchmod(fd, 0660);
+    (void)fchmod(fd, 0664);
     void *p = mmap(NULL, sizeof(AsdSmartxShm), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     close(fd);
     if (p == MAP_FAILED) {
@@ -338,7 +338,7 @@ static void *opener_thread(void *arg) {
     PcmCandidate cands[12];
     int nc = 0;
 
-    if (target_mode == ASD_OUT_SMARTX_51) {
+    if (target_mode == ASD_OUT_SMARTX_51 || target_mode == ASD_OUT_SMARTX_PLUGIN) {
         cands[nc++] = (PcmCandidate){ "smartx:MediaSink_AudioOut_Front_CF_48_COMBINED_STEREO_MULTICHANNEL", DEFAULT_STEREO_LOCK, 8u, ASD20D_INTERNAL_RATE };
         cands[nc++] = (PcmCandidate){ "smartx:MediaSink_AudioOut_Front_CF_48_COMBINED_STEREO_MULTICHANNEL", DEFAULT_STEREO_LOCK, 6u, ASD20D_INTERNAL_RATE };
         cands[nc++] = (PcmCandidate){ "smartx:MediaSink_AudioOut_Front_CF_48_COMBINED_STEREO_MULTICHANNEL", DEFAULT_STEREO_LOCK, 2u, ASD20D_INTERNAL_RATE };
@@ -577,6 +577,7 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
     double ping_clock_s = 0.0;
     uint8_t last_ping_ch = 0u;
     int failed = 0;
+    double wake_started_s = now_mono_s();
     double fade_out_s = 0.0;
     int started_logged = 0;
     int start_err_logged = 0;
@@ -686,11 +687,27 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
         g_ask_flags = 0;
         pthread_mutex_unlock(&g_mu);
 
+        int wake_silence = 0;
+        if (pcm_mode == ASD_OUT_SMARTX_PLUGIN) {
+            int plugin_mixing = 0;
+            AsdSmartxStat pst;
+            if (g_smartx_shm && asd_shm_read_stat(g_smartx_shm, &pst) && pst.plugin_mono_ns > 0ull) {
+                uint64_t now_ns = now_mono_ns();
+                uint64_t age_ns = (now_ns >= pst.plugin_mono_ns) ? (now_ns - pst.plugin_mono_ns) : 0ull;
+                if (age_ns <= 450000000ull && (pst.diag_flags & ASD_SHM_DIAG_MIXED_ANY)) {
+                    plugin_mixing = 1;
+                }
+            }
+            if (stopping || plugin_mixing || (now_mono_s() - wake_started_s < 0.25)) {
+                wake_silence = 1;
+            }
+        }
+
         if (stopping) {
             a.on = 0;
             a.ping_ch = 0;
             fade_out_s += block_s;
-            if (fade_out_s >= 0.18 && dsp.env_master < 0.01f) break;
+            if (wake_silence || (fade_out_s >= 0.18 && dsp.env_master < 0.01f)) break;
         } else {
             fade_out_s = 0.0;
         }
@@ -699,7 +716,14 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
 
         uint64_t t0 = now_mono_us();
         int16_t *out_ptr = out24;
-        if (a.on && a.ping_ch >= 1u && a.ping_ch <= 8u) {
+        if (wake_silence) {
+            if (ch == 8u) out_ptr = out48_8;
+            else if (ch == 6u) out_ptr = out48_51;
+            else if (ch == 2u) out_ptr = out48s;
+            else out_ptr = out24;
+            memset(out_ptr, 0, block_frames * (unsigned long)ch * sizeof(int16_t));
+            last_ping_ch = 0u;
+        } else if (a.on && a.ping_ch >= 1u && a.ping_ch <= 8u) {
             if (a.ping_ch != last_ping_ch) {
                 ping_phase = 0.0;
                 ping_sub_phase = 0.0;
@@ -737,7 +761,7 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
             out_ptr = out24;
         }
         uint32_t dt_us = (uint32_t)(now_mono_us() - t0);
-        if (!(a.on && a.ping_ch >= 1u && a.ping_ch <= 8u)) {
+        if (!wake_silence && !(a.on && a.ping_ch >= 1u && a.ping_ch <= 8u)) {
             update_meters(&dsp, dt_us);
         }
 
@@ -1942,17 +1966,47 @@ int main(int argc, char **argv) {
         double now = now_mono_s();
         uint8_t mode;
         int want_on;
+        int wake_ok;
         pthread_mutex_lock(&g_mu);
         mode = g_active_mode;
         want_on = g_ask.on ? 1 : 0;
+        wake_ok = (g_ask.flags2 & ASD_FLAG2_WAKE_OK) ? 1 : 0;
         pthread_mutex_unlock(&g_mu);
+
+        static double mode5_want_since = 0.0;
+        if (mode == ASD_OUT_SMARTX_PLUGIN && want_on) {
+            if (mode5_want_since == 0.0) mode5_want_since = now;
+        } else {
+            mode5_want_since = 0.0;
+        }
+
+        int plugin_live = 0;
+        if (mode == ASD_OUT_SMARTX_PLUGIN && g_smartx_shm) {
+            AsdSmartxStat pst_chk;
+            if (asd_shm_read_stat(g_smartx_shm, &pst_chk) && pst_chk.plugin_mono_ns > 0ull) {
+                uint64_t now_ns = now_mono_ns();
+                uint64_t age_ns = (now_ns >= pst_chk.plugin_mono_ns) ? (now_ns - pst_chk.plugin_mono_ns) : 0ull;
+                if (age_ns <= 450000000ull && (pst_chk.diag_flags & ASD_SHM_DIAG_PROC_CALLED)) {
+                    plugin_live = 1;
+                }
+            }
+        }
 
         /* ---- ALSA backends: mode 0 (24k overlay), 2 (SmartX 5.1/8ch), 3 (AVB GW5 5.1), 4 (Navi 24k) ---- */
         int mode_is_alsa = (mode == ASD_OUT_SMARTX_OVERLAY ||
                             mode == ASD_OUT_SMARTX_51 ||
                             mode == ASD_OUT_AVB_GW5_51 ||
                             mode == ASD_OUT_SMARTX_NAVI);
-        int want_alsa = have_alsa && want_on && mode_is_alsa;
+        int want_mode5_wake = 0;
+        pthread_mutex_lock(&g_mu);
+        if (g_active_pcm != NULL && g_active_pcm_mode == ASD_OUT_SMARTX_PLUGIN) {
+            want_mode5_wake = (have_alsa && want_on && mode == ASD_OUT_SMARTX_PLUGIN && wake_ok);
+        } else {
+            want_mode5_wake = (have_alsa && want_on && mode == ASD_OUT_SMARTX_PLUGIN && wake_ok &&
+                               !plugin_live && mode5_want_since > 0.0 && (now - mode5_want_since) >= 0.25);
+        }
+        pthread_mutex_unlock(&g_mu);
+        int want_alsa = (have_alsa && want_on && mode_is_alsa) || want_mode5_wake;
         snd_pcm_t *to_close = NULL;
         int spawn_open = 0;
         uint8_t spawn_mode = mode;
@@ -2096,24 +2150,33 @@ int main(int argc, char **argv) {
                 AsdSmartxStat pst;
                 if (!want_on) {
                     say.state = ASD_ST_CLOSED;
-                } else if (g_smartx_shm && asd_shm_read_stat(g_smartx_shm, &pst) && pst.plugin_mono_ns > 0ull) {
-                    uint64_t now_ns = now_mono_ns();
-                    uint64_t age_ns = (now_ns >= pst.plugin_mono_ns) ? (now_ns - pst.plugin_mono_ns) : 0ull;
-                    say.realtime = 1u;
-                    say.level_pct = pst.level_pct;
-                    say.band1_pct = pst.band1_pct;
-                    say.band2_pct = pst.band2_pct;
-                    say.rear_pct = pst.rear_pct;
-                    say.turbo_pct = pst.turbo_pct;
-                    say.cut_active = pst.cut_active;
-                    say.delta_phase = pst.delta_phase;
-                    say.delta_tq_pct = pst.delta_tq_pct;
-                    say.eff_rpm = pst.eff_rpm;
-                    say.max_block_us = pst.max_block_us;
-                    say.mixed_blocks = pst.mixed_blocks;
-                    say.state = (age_ns <= 1000000000ull) ? ASD_ST_RUNNING : ASD_ST_NO_INPUT;
                 } else {
-                    say.state = ASD_ST_NO_INPUT;
+                    int have_pst = (g_smartx_shm && asd_shm_read_stat(g_smartx_shm, &pst) && pst.plugin_mono_ns > 0ull);
+                    uint64_t age_ns = 0ull;
+                    if (have_pst) {
+                        uint64_t now_ns = now_mono_ns();
+                        age_ns = (now_ns >= pst.plugin_mono_ns) ? (now_ns - pst.plugin_mono_ns) : 0ull;
+                    }
+                    if (have_pst && age_ns <= 1000000000ull && (pst.diag_flags & ASD_SHM_DIAG_PROC_CALLED)) {
+                        say.realtime = 1u;
+                        say.level_pct = pst.level_pct;
+                        say.band1_pct = pst.band1_pct;
+                        say.band2_pct = pst.band2_pct;
+                        say.rear_pct = pst.rear_pct;
+                        say.turbo_pct = pst.turbo_pct;
+                        say.cut_active = pst.cut_active;
+                        say.delta_phase = pst.delta_phase;
+                        say.delta_tq_pct = pst.delta_tq_pct;
+                        say.eff_rpm = pst.eff_rpm;
+                        say.max_block_us = pst.max_block_us;
+                        say.mixed_blocks = pst.mixed_blocks;
+                        say.state = ASD_ST_RUNNING;
+                    } else if (alsa_running) {
+                        say.state = (last_moved > 0.0 && now - last_moved > 0.5) ? ASD_ST_STALLED : ASD_ST_RUNNING;
+                    } else {
+                        if (have_pst) say.realtime = 1u;
+                        say.state = ASD_ST_NO_INPUT;
+                    }
                 }
             } else {
                 say.state = alsa_running

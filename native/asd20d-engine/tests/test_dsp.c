@@ -591,6 +591,56 @@ static void test_straight_pipe_and_clean_decay(void) {
           "Straight-pipe low HF hiss (>2.6 kHz sum / 1.5x = %.4f < 0.05)", hf_pre / (m15 + 1e-9));
 }
 
+static void test_b47_warm_preset(void) {
+    CHECK(ASD_PRESET_COUNT == 5 && ASD_PRESET_B47_WARM == 4,
+          "ASD_PRESET_B47_WARM enum (count=%d id=%d)", ASD_PRESET_COUNT, ASD_PRESET_B47_WARM);
+
+    for (uint8_t sp = 0; sp <= 1; ++sp) {
+        AsdDsp dsp;
+        asd_dsp_init(&dsp);
+        AsdParams p = dsp.params;
+        p.preset = ASD_PRESET_B47_WARM;
+        p.volume = 0.70f;
+        p.hump_gain = 1.10f;
+        p.high_gain = 0.85f;
+        p.rear_door_gain = 0.75f;
+        p.turbo_right_gain = 0.35f;
+        p.max_torque_nm = 528.0f;
+        p.logic7_matrix = 1u;
+        p.auto_drive_mode = 0u;
+        p.straight_pipe = sp;
+        p.on = 1u;
+        asd_dsp_set_params(&dsp, &p);
+
+        int16_t s51[ASD20D_BLOCK_48K * 6u];
+        int clipped = 0;
+        for (int i = 0; i < 180; ++i) {
+            asd_dsp_feed(&dsp, 2600.0f, 510.0f, 85.0f, 0.00533f);
+            asd_dsp_feed_predictive(&dsp, 90.0f, 0.00533f, 2.15f, 3, ASD_MODE_SPORT, 3u,
+                                    ASD_FLAG2_PEDAL_FRESH | ASD_FLAG2_BOOST_FRESH);
+            asd_dsp_render_48k_51_s16(&dsp, s51, ASD20D_BLOCK_48K);
+            for (uint32_t j = 0; j < ASD20D_BLOCK_48K * 6u; ++j) {
+                if (s51[j] == -32768 || s51[j] == 32767) clipped++;
+            }
+        }
+        double lfe2 = 0.0, fr2 = 0.0, fc2 = 0.0;
+        for (uint32_t i = 0; i < ASD20D_BLOCK_48K; ++i) {
+            double fr = s51[i * 6 + 1] / 32768.0;
+            double fc = s51[i * 6 + 2] / 32768.0;
+            double lfe = s51[i * 6 + 3] / 32768.0;
+            lfe2 += lfe * lfe; fr2 += fr * fr; fc2 += fc * fc;
+        }
+        double r_lfe = sqrt(lfe2 / ASD20D_BLOCK_48K);
+        double r_fr = sqrt(fr2 / ASD20D_BLOCK_48K);
+        double r_fc = sqrt(fc2 / ASD20D_BLOCK_48K);
+        CHECK(!clipped && asd_isfinite(dsp.last_peak) && r_lfe > 0.04 && r_lfe > r_fr && r_lfe > r_fc,
+              "B47_WARM sp=%u balance (LFE=%.4f FR=%.4f FC=%.4f)", (unsigned)sp, r_lfe, r_fr, r_fc);
+        CHECK(dsp.last_turbo_rms < dsp.last_b1_rms * 0.25f,
+              "B47_WARM sp=%u quiet turbo (turbo=%.4f < 0.25*body=%.4f)",
+              (unsigned)sp, dsp.last_turbo_rms, dsp.last_b1_rms * 0.25f);
+    }
+}
+
 int main(void) {
     test_math();
     test_harmonics_b57_deep();
@@ -599,6 +649,7 @@ int main(void) {
     test_delta_req_vs_actual();
     test_spatial_stems_and_51();
     test_straight_pipe_and_clean_decay();
+    test_b47_warm_preset();
     test_mhev_stale_limiter_fuzz();
     test_cpu_bench();
     printf("\nSUMMARY: %s (%d failure(s))\n", g_failures ? "FAILED" : "ALL PASSED", g_failures);

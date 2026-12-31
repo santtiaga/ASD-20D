@@ -1,6 +1,6 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// ASD 20d v0.5.4 — iDrive 7 OAP app with MGU22 (ID8) 60 fps UI for BMW
+// ASD 20d v0.5.5 — iDrive 7 OAP app with MGU22 (ID8) 60 fps UI for BMW
 // G31/G30 LCI 520d (B47D20TÜ1 MHEV + ZF 8HP + SA688 Harman Kardon).
 // Strict Node 8 / ES2017 compatible.
 var clientMod = require('./client');
@@ -14,7 +14,7 @@ var wifiLogMod = require('./wifi_log');
 var EngineClient = clientMod.EngineClient;
 var OverlayRoute = routeMod.OverlayRoute;
 
-var PRESET_NAMES = ['B57 Deep', 'B57 Sport', 'B58 Silk', 'V8 Low'];
+var PRESET_NAMES = ['B57 Deep', 'B57 Sport', 'B58 Silk', 'V8 Low', 'B47 Warm'];
 var PING_LABELS = ['', 'CH1 (0)', 'CH2 (1)', 'CH3 (2)', 'CH4 (3)', 'CH5 (4)', 'CH6 (5)', 'CH7 (6)', 'CH8 (7)'];
 var PING_STEP_MS = 3000;
 var BLOOM_STEPS = [150, 200, 250, 300, 350, 450, 600];
@@ -320,7 +320,7 @@ function createController(ctx, deps) {
             try { xmlLines = audioProbeMod.readMediaConfigSnippets(null, probePathHelper); } catch (e) {}
             var sxStatus = getSmartxStatusJson();
             var parts = [];
-            parts.push('=== ASD-20D v0.5.4 DIAGNOSTIC BUNDLE ===');
+            parts.push('=== ASD-20D v0.5.5 DIAGNOSTIC BUNDLE ===');
             parts.push('at: ' + new Date().toISOString());
             parts.push('outputMode: ' + activeOutputMode() + ' (' + (uiMgu22.OUTPUT_SHORT[activeOutputMode()] || '?') + ')');
             parts.push('engineConnected: ' + engine.connected + ' err=' + (engine.lastError || ''));
@@ -364,8 +364,8 @@ function createController(ctx, deps) {
     });
 
     function currentPreset() {
-        var idx = numSetting(settings, 'preset', 0);
-        if (idx < 0 || idx >= PRESET_NAMES.length) idx = 0;
+        var idx = numSetting(settings, 'preset', 4);
+        if (idx < 0 || idx >= PRESET_NAMES.length) idx = 4;
         return idx;
     }
 
@@ -405,6 +405,9 @@ function createController(ctx, deps) {
 
         var muteReason = (demo || pingCh > 0) ? '' : isMutedByCar();
         var wantOn = (soundOn || demo || pingCh > 0) && !muteReason;
+        if (activeOutputMode() === 5 && wantOn && (route.ownedId > 0 || route.state === 'reused')) {
+            f2 |= clientMod.FLAG2_WAKE_OK;
+        }
 
         return {
             rpm: rpm,
@@ -766,6 +769,7 @@ function createController(ctx, deps) {
             return render();
         },
         resetDefaults: function () {
+            settings.set('preset', 4);
             settings.set('volume', 55);
             settings.set('hump_pct', 110);
             settings.set('high_pct', 85);

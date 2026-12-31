@@ -146,14 +146,14 @@ void openShmIfNeeded() {
     bool created = false;
     int fd = ::open(g_cfg.shmPath, O_RDWR | O_CLOEXEC);
     if (fd < 0 && errno == ENOENT) {
-        fd = ::open(g_cfg.shmPath, O_CREAT | O_RDWR | O_CLOEXEC, 0660);
+        fd = ::open(g_cfg.shmPath, O_CREAT | O_RDWR | O_CLOEXEC, 0664);
         if (fd >= 0) {
             created = true;
             if (::ftruncate(fd, static_cast<off_t>(sizeof(AsdSmartxShm))) != 0) {
                 ::close(fd);
                 return;
             }
-            (void)::fchmod(fd, 0660);
+            (void)::fchmod(fd, 0664);
         }
     }
     if (fd < 0) return;
@@ -284,7 +284,10 @@ public:
             mOrigInitialized = true;
         }
         cacheOutputStreams();
-        publishStat(0, 0);
+        if (mSampleRate == g_cfg.mixSampleRate || !g_shm ||
+            __atomic_load_n(&g_shm->stat.plugin_mono_ns, __ATOMIC_RELAXED) == 0ull) {
+            publishStat(0, 0);
+        }
         return IasAudio::eIasAudioProcOK;
     }
 
@@ -311,9 +314,53 @@ public:
 
         if (mSampleRate != g_cfg.mixSampleRate) {
             mDiagFlags |= ASD_SHM_DIAG_RATE_MISMATCH;
+            if (g_shm && __atomic_load_n(&g_shm->stat.plugin_mono_ns, __ATOMIC_RELAXED) == 0ull) {
+                publishStat(0, 0);
+            }
             return IasAudio::eIasAudioProcOK;
         }
-        if (mFrameLength == 0 || mNumStreams == 0) {
+
+        /* Refresh live output streams from mConfig on every block with zero heap allocs
+         * (mirrors OEM IasMixerCore::processChild() which handles late-bound mappings). */
+        IasAudio::IasAudioStream* liveStreams[kMaxCachedStreams];
+        size_t liveCount = 0;
+        if (mConfig) {
+            const auto& mapping = mConfig->getStreamMapping();
+            if (!mapping.empty()) {
+                for (auto it = mapping.begin(); it != mapping.end() && liveCount < kMaxCachedStreams; ++it) {
+                    IasAudio::IasAudioStream* st = it->first;
+                    if (!st) continue;
+                    bool dup = false;
+                    for (size_t k = 0; k < liveCount; ++k) {
+                        if (liveStreams[k] == st) { dup = true; break; }
+                    }
+                    if (!dup) liveStreams[liveCount++] = st;
+                }
+            }
+            if (liveCount == 0) {
+                const auto& streams = mConfig->getStreams();
+                for (auto it = streams.begin(); it != streams.end() && liveCount < kMaxCachedStreams; ++it) {
+                    IasAudio::IasAudioStream* st = *it;
+                    if (!st) continue;
+                    bool dup = false;
+                    for (size_t k = 0; k < liveCount; ++k) {
+                        if (liveStreams[k] == st) { dup = true; break; }
+                    }
+                    if (!dup) liveStreams[liveCount++] = st;
+                }
+            }
+            mNumStreams = liveCount;
+            for (size_t i = 0; i < liveCount; ++i) {
+                mStreams[i] = liveStreams[i];
+            }
+        } else {
+            liveCount = mNumStreams;
+            for (size_t i = 0; i < liveCount; ++i) {
+                liveStreams[i] = mStreams[i];
+            }
+        }
+
+        if (mFrameLength == 0 || liveCount == 0) {
             mDiagFlags |= ASD_SHM_DIAG_NO_STREAMS;
             publishStat(0, 0);
             return IasAudio::eIasAudioProcOK;
@@ -387,8 +434,8 @@ public:
 
         uint32_t mixedCh = 0;
         if (mDsp.params.on || mDsp.env_master > 0.001f) {
-            for (size_t i = 0; i < mNumStreams; ++i) {
-                IasAudio::IasAudioStream* st = mStreams[i];
+            for (size_t i = 0; i < liveCount; ++i) {
+                IasAudio::IasAudioStream* st = liveStreams[i];
                 if (!st) continue;
                 IasAudio::IasSimpleAudioStream* simple = st->asNonInterleavedStream();
                 if (!simple) continue;
@@ -397,7 +444,13 @@ public:
 
                 float* chBufs[kMaxChannelsPerStream];
                 uint32_t validCh = 0;
-                if (mStreamPtrs[i].size() == nCh) {
+                if (simple->mAudioBuffers.size() == nCh) {
+                    for (uint32_t c = 0; c < nCh; ++c) {
+                        chBufs[c] = simple->mAudioBuffers[c];
+                        if (chBufs[c]) validCh++;
+                    }
+                }
+                if (validCh == 0 && mStreamPtrs[i].size() == nCh) {
                     std::fill(mStreamPtrs[i].begin(), mStreamPtrs[i].end(), nullptr);
                     uint32_t stride = 0;
                     uint32_t gRc = simple->getAudioDataPointers(mStreamPtrs[i], &stride);
@@ -406,12 +459,6 @@ public:
                             chBufs[c] = mStreamPtrs[i][c];
                             if (chBufs[c]) validCh++;
                         }
-                    }
-                }
-                if (validCh == 0 && simple->mAudioBuffers.size() == nCh) {
-                    for (uint32_t c = 0; c < nCh; ++c) {
-                        chBufs[c] = simple->mAudioBuffers[c];
-                        if (chBufs[c]) validCh++;
                     }
                 }
                 if (validCh == 0) continue;

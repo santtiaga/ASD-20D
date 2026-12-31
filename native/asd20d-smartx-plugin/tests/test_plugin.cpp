@@ -288,6 +288,37 @@ int main(int argc, char** argv) {
     lib->destroyModule(modSyn);
     freeMockStream(synStream);
 
+    /* 9. Test late-bound stream mapping added AFTER init() (mirrors dynamic SmartX routing) */
+    std::vector<std::vector<float>> lateInData, lateOutData;
+    IasAudio::IasAudioStream* lateIn = makeMockStream(2, 30, lateInData, frames);
+    IasAudio::IasAudioStream* lateOut = makeMockStream(6, 31, lateOutData, frames);
+    MockConfig cfgLate;
+    IasAudio::IasGenericAudioComp* modLate = lib->createModule(&cfgLate, "mgu.mixer", "BRZ_2_late");
+    assert(modLate != nullptr);
+    modLate->mCore->mFrameLength = frames;
+    modLate->mCore->mSampleRate = 48000u;
+    assert(modLate->mCore->init() == IasAudio::eIasAudioProcOK);
+    asd_shm_write_ask(shm, &ask, 31u, nowNs());
+    assert(modLate->mCore->processChild() == IasAudio::eIasAudioProcOK);
+    AsdSmartxStat stLate0;
+    assert(asd_shm_read_stat(shm, &stLate0));
+    assert((stLate0.diag_flags & ASD_SHM_DIAG_NO_STREAMS) != 0u);
+    cfgLate.addStreamMapping(lateIn, "in0", lateOut, "out0");
+    for (int b = 0; b < 30; ++b) {
+        asd_shm_write_ask(shm, &ask, 31u, nowNs());
+        assert(modLate->mCore->processChild() == IasAudio::eIasAudioProcOK);
+    }
+    AsdSmartxStat stLate1;
+    assert(asd_shm_read_stat(shm, &stLate1));
+    assert(stLate1.num_streams >= 1u);
+    assert((stLate1.diag_flags & ASD_SHM_DIAG_MIXED_ANY) != 0u);
+    assert(deltaRms(lateOutData[3], rOemRef) > 0.02f);
+    std::printf("PASS: late-bound stream mapping discovered after init() (streams=%u diag=0x%02x LFE=%.4f)\n",
+                stLate1.num_streams, stLate1.diag_flags, deltaRms(lateOutData[3], rOemRef));
+    lib->destroyModule(modLate);
+    freeMockStream(lateIn);
+    freeMockStream(lateOut);
+
     destroyFn(iface);
     ::dlclose(h);
     ::munmap(shm, sizeof(AsdSmartxShm));

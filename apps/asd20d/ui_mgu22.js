@@ -1,6 +1,6 @@
 'use strict';
 // SPDX-License-Identifier: MIT
-// MGU22 (iDrive 8) 60 fps GPU + software fallback UI for ASD-20D v0.5.4.
+// MGU22 (iDrive 8) 60 fps GPU + software fallback UI for ASD-20D v0.5.5.
 // Built directly on the OEM visual system from santtiaga/25-IHKA
 // (mgu22_theme.js, mgu22_assets.js, scale_geometry.js).
 // Strict Node 8 / ES2017 compatible.
@@ -391,7 +391,7 @@ function renderDebugTab(cv, t, vm, actions) {
     var width = p.w - p.padX * 2;
     var eng = vm.engine;
 
-    MGU22.drawSectionLabel(cv, t, innerX, 128, 'ASD-20D v0.5.4 ENGINE & AUDIO MANAGER DIAGNOSTICS');
+    MGU22.drawSectionLabel(cv, t, innerX, 128, 'ASD-20D v0.5.5 ENGINE & AUDIO MANAGER DIAGNOSTICS');
     var logSummary = vm.engineLogLast
         ? truncText(vm.engineLogLast, 62)
         : ('mix blocks: ' + (eng ? eng.mixedBlocks : 0));
@@ -412,9 +412,9 @@ function renderDebugTab(cv, t, vm, actions) {
 
     var tileScale = 1.32;
     var tileW = Math.round(162 * tileScale);
-    var tileGap = 28;
+    var tileGap = 22;
     var tileY = 372;
-    var startX = p.x + Math.round((p.w - (4 * tileW + 3 * tileGap)) / 2);
+    var startX = p.x + Math.round((p.w - (5 * tileW + 4 * tileGap)) / 2);
     var maxCh = vm.pingMaxCh || (vm.outputMode === 2 ? 8 : 6);
     var pingActive = vm.pingCh >= 1 && vm.pingCh <= maxCh;
     var pingTitle = pingActive ? ('PING ' + vm.pingCh + '/' + maxCh) : 'CH PING';
@@ -435,6 +435,9 @@ function renderDebugTab(cv, t, vm, actions) {
     MGU22.drawClimateChromeTile(cv, t, startX + 3 * (tileW + tileGap), tileY,
         'list_devices', wifiTitle, wifiSub, wifiActive, wifiActive ? t.ok : t.accent,
         { scale: tileScale, key: 'btn_wifi_log', onClick: actions.toggleWifiLog });
+    MGU22.drawClimateChromeTile(cv, t, startX + 4 * (tileW + tileGap), tileY,
+        'sync', 'RESET', 'DEFAULTS', false, t.warn,
+        { scale: tileScale, key: 'btn_reset', onClick: actions.resetDefaults });
 
     if (vm.wifiError) {
         MGU22.drawFooterNotice(cv, t, 'Wi-Fi Log error: ' + truncText(vm.wifiError, 72), 'error');

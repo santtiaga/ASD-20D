@@ -2,7 +2,7 @@
   "id": "asd20d",
   "title": "ASD 20d",
   "description": "4-stem spatial Active Sound for BMW G31/G30 LCI 520d (B47D20 MHEV + ZF 8HP + SA688 HK) with MGU22 (ID8) 60 fps UI: underseat body, quieter rear-door mid-lows, Logic 7 rear-roof exhaust highs, and right-tweeter VTG turbo/intake. Predictive pedal/torque/boost/gear control. Read-only AVB/JACK/RAM diagnostics export.",
-  "version": "0.5.4",
+  "version": "0.5.5",
   "vendor": "santtiaga",
   "loggingId": "A20D",
   "iconGlyph": "sound",
@@ -11,7 +11,7 @@
   ],
   "requires": {
     "mgu-deploy": "0.6.1",
-    "asd20d-engine": "0.5.4",
+    "asd20d-engine": "0.5.5",
     "idrive7-renderd": "2.1.19",
     "mgu-inputgate": "1.1.0"
   },
@@ -128,8 +128,9 @@
       "key": "preset",
       "label": "Sound preset",
       "type": "choice",
-      "default": 0,
+      "default": 4,
       "options": [
+        [4, "B47 Warm (240/500)"],
         [0, "B57 Deep (540d)"],
         [1, "B57 Sport (M550d)"],
         [2, "B58 Silk (I6)"],

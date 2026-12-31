@@ -35,6 +35,7 @@ const FLAG2_BOOST_FRESH = 2;
 const FLAG2_LOGIC7 = 4;
 const FLAG2_AUTO_MODE = 8;
 const FLAG2_STRAIGHT_PIPE = 16;
+const FLAG2_WAKE_OK = 32;
 
 const PEDAL_UNAVAIL = 255;
 const BOOST_UNAVAIL = 255;
@@ -75,6 +76,7 @@ function packAsk(a) {
         if (a.logic7 !== false) flags2 |= FLAG2_LOGIC7;
         if (a.autoDriveMode !== false) flags2 |= FLAG2_AUTO_MODE;
         if (a.straightPipe) flags2 |= FLAG2_STRAIGHT_PIPE;
+        if (a.wakeOk) flags2 |= FLAG2_WAKE_OK;
     }
 
     buf.writeUInt32LE(ASK_MAGIC, 0);
@@ -85,7 +87,7 @@ function packAsk(a) {
     buf.writeFloatLE(clampNum(a.dtS, 0.001, 2.0, 0.0625), 20);
     buf.writeUInt8(a.on ? 1 : 0, 24);
     buf.writeUInt8(fresh, 25);
-    buf.writeUInt8(Math.round(clampNum(a.preset, 0, 3, 0)), 26);
+    buf.writeUInt8(Math.round(clampNum(a.preset, 0, 4, 4)), 26);
     buf.writeUInt8(outMode, 27);
     buf.writeUInt8(Math.round(clampNum(a.volume, 0, 100, 55)), 28);
     buf.writeUInt8(Math.round(clampNum(a.humpPct, 0, 150, 100)), 29);
@@ -240,6 +242,7 @@ module.exports = {
     FLAG2_LOGIC7: FLAG2_LOGIC7,
     FLAG2_AUTO_MODE: FLAG2_AUTO_MODE,
     FLAG2_STRAIGHT_PIPE: FLAG2_STRAIGHT_PIPE,
+    FLAG2_WAKE_OK: FLAG2_WAKE_OK,
     PEDAL_UNAVAIL: PEDAL_UNAVAIL,
     BOOST_UNAVAIL: BOOST_UNAVAIL,
     GEAR_UNKNOWN: GEAR_UNKNOWN

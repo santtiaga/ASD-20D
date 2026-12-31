@@ -1,7 +1,7 @@
 {
   "id": "asd20d-engine",
   "kind": "tool",
-  "version": "0.5.4",
+  "version": "0.5.5",
   "title": "ASD-20D Engine",
   "description": "Low-latency pure-C 4-stem spatial engine sound synthesizer for BMW G31/G30 LCI 520d (B47D20 + SA688 HK): underseat body, distance-matched rear doors, Logic 7 rear-roof exhaust highs, and right-tweeter turbo/intake. Supports SmartX Plugin direct mix (SHM), SmartX overlay (24k mono), SmartX 5.1, AVB GW5, and CarPlay mix fallback.",
   "mguHmi": [

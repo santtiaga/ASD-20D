@@ -24,7 +24,7 @@ var childProcess = require('child_process');
 var fs = require('fs');
 var path = require('path');
 
-var VERSION = '0.5.4';
+var VERSION = '0.5.5';
 
 var SHM_SIZE = 256;
 var SHM_MAGIC = 0x58534441; // "ADSX" LE
@@ -287,7 +287,7 @@ function initSmartxShmFile(shmPath, uid, gid, fsMod, chownFn) {
         var buf = makeInitialShmBuffer();
         f.writeFileSync(shmPath, buf);
     }
-    try { f.chmodSync(shmPath, 0o660); } catch (e2) {}
+    try { f.chmodSync(shmPath, 0o664); } catch (e2) {}
     try {
         if (typeof chownFn === 'function') {
             chownFn(shmPath, uid, gid);
@@ -653,7 +653,7 @@ function prepare(opts) {
     writeFileAtomic(pluginConfPath, buildPluginConf(cfg, state), 0o644, f);
     status.paths.pluginConf = pluginConfPath;
 
-    // 7. Pre-create & initialize 256-byte SHM bridge (nobody:ent_audio 0660).
+    // 7. Pre-create & initialize 256-byte SHM bridge (nobody:ent_audio 0664).
     try {
         var ids = lookupUidGid(cfg.passwdFile, cfg.groupFile, 'nobody', 'ent_audio', f);
         initSmartxShmFile(cfg.shmPath, ids.uid, ids.gid, f, cfg.chownFn);

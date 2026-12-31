@@ -45,7 +45,7 @@ struct FactoryPair {
 
 static std::map<const IasPluginLibrary*, std::map<std::string, FactoryPair>> g_factories;
 
-IasAudioChainEnvironment::IasAudioChainEnvironment() : mFrameLength(0), mSampleRate(0) {}
+IasAudioChainEnvironment::IasAudioChainEnvironment() : mFrameLength(0), mSampleRate(0), mLogContext(nullptr) {}
 IasAudioChainEnvironment::~IasAudioChainEnvironment() = default;
 void IasAudioChainEnvironment::setFrameLength(uint32_t fl) { mFrameLength = fl; }
 void IasAudioChainEnvironment::setSampleRate(uint32_t sr) { mSampleRate = sr; }

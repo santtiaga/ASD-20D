@@ -719,9 +719,7 @@ function createController(ctx, deps) {
                 var fsMod = require('fs');
                 var pathMod = require('path');
                 if (!ctx.dataDir) throw new Error('App data directory unavailable');
-                try { fsMod.mkdirSync(ctx.dataDir, { recursive: true }); } catch (mkdirErr) {
-                    if (!fsMod.existsSync(ctx.dataDir)) throw mkdirErr;
-                }
+                if (!fsMod.existsSync(ctx.dataDir)) fsMod.mkdirSync(ctx.dataDir);
                 var stamp = new Date().toISOString().replace(/[:.]/g, '-');
                 var name = 'asd20d-diagnostics-' + stamp + '.txt';
                 var outPath = pathMod.join(ctx.dataDir, name);

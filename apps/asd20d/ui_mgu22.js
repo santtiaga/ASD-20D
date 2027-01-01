@@ -419,9 +419,9 @@ function renderDebugTab(cv, t, vm, actions) {
     var pingActive = vm.pingCh >= 1 && vm.pingCh <= maxCh;
     var pingTitle = pingActive ? ('PING ' + vm.pingCh + '/' + maxCh) : 'CH PING';
     var pingSub = pingActive ? ((vm.pingLabel || ('CH' + vm.pingCh)) + ' · 3s') : ('CH1..' + maxCh + ' · 3s');
-    var wifiActive = !!vm.wifiActive;
-    var wifiTitle = wifiActive ? 'WIFI ON' : 'WIFI LOG';
-    var wifiSub = wifiActive ? ':18895' : 'EXPORT';
+    var collectBusy = !!vm.collectBusy;
+    var collectTitle = collectBusy ? 'COLLECTING' : (vm.collectAt ? 'COLLECTED' : 'COLLECT LOGS');
+    var collectSub = collectBusy ? 'PLEASE WAIT' : (vm.wifiActive ? 'WIFI READY' : 'ONE TAP');
     var restoreState = vm.restoreState || 'idle';
     var restoreTitle = restoreState === 'confirm' ? 'CONFIRM?'
         : (restoreState === 'pending' ? 'RESTORING'
@@ -442,8 +442,8 @@ function renderDebugTab(cv, t, vm, actions) {
         'fan_filled', pingTitle, pingSub, pingActive, t.warn,
         { scale: tileScale, key: 'btn_ping', onClick: actions.runChannelPing });
     MGU22.drawClimateChromeTile(cv, t, startX + 3 * (tileW + tileGap), tileY,
-        'list_devices', wifiTitle, wifiSub, wifiActive, wifiActive ? t.ok : t.accent,
-        { scale: tileScale, key: 'btn_wifi_log', onClick: actions.toggleWifiLog });
+        'list_devices', collectTitle, collectSub, collectBusy, collectBusy ? t.warn : (vm.collectAt ? t.ok : t.accent),
+        { scale: tileScale, key: 'btn_collect_logs', onClick: actions.collectDiagnosticLogs });
     MGU22.drawClimateChromeTile(cv, t, startX + 4 * (tileW + tileGap), tileY,
         'sync', 'RESET', 'APP', false, t.warn,
         { scale: tileScale, key: 'btn_reset', onClick: actions.resetDefaults });
@@ -454,12 +454,12 @@ function renderDebugTab(cv, t, vm, actions) {
     if (vm.restoreMsg) {
         var rLevel = restoreState === 'done' ? 'ok' : (restoreState === 'error' ? 'error' : 'warning');
         MGU22.drawFooterNotice(cv, t, truncText(vm.restoreMsg, 86), rLevel);
+    } else if (vm.collectMsg) {
+        MGU22.drawFooterNotice(cv, t, truncText(vm.collectMsg + (vm.wifiUrl ? ' | ' + vm.wifiUrl : ''), 86), vm.collectMsg.indexOf('failed') >= 0 ? 'error' : 'info');
     } else if (vm.wifiError) {
-        MGU22.drawFooterNotice(cv, t, 'Wi-Fi Log error: ' + truncText(vm.wifiError, 72), 'error');
-    } else if (wifiActive && vm.wifiUrl) {
-        MGU22.drawFooterNotice(cv, t, 'Wi-Fi Log ON: ' + vm.wifiUrl + '  (open on phone via BMW Wi-Fi)', 'warning');
+        MGU22.drawFooterNotice(cv, t, 'Wi-Fi export error: ' + truncText(vm.wifiError, 72), 'error');
     } else {
-        MGU22.drawFooterNotice(cv, t, 'Tap WIFI LOG to download full engine + AVB logs over BMW Wi-Fi (:18895)', 'info');
+        MGU22.drawFooterNotice(cv, t, 'Tap COLLECT LOGS: fresh probe + engine/AVB/RAM logs, then export over BMW Wi-Fi.', 'info');
     }
 }
 

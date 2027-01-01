@@ -122,6 +122,9 @@ function createController(ctx, deps) {
     var probeSections = [];
     var probePageIdx = 0;
     var probeError = '';
+    var collectBusy = false;
+    var collectMsg = '';
+    var collectAt = '';
     var restoreConfirmUntil = 0;
     var restoreState = 'idle';
     var restoreMsg = '';
@@ -617,6 +620,9 @@ function createController(ctx, deps) {
             wifiActive: !!wifiServer.listening,
             wifiUrl: wifiServer.listening ? wifiServer.url() : '',
             wifiError: wifiServer.error || '',
+            collectBusy: collectBusy,
+            collectMsg: collectMsg,
+            collectAt: collectAt,
             routeState: route.state,
             routeWhy: route.why,
             activeSources: route.lastActiveOther,
@@ -703,6 +709,37 @@ function createController(ctx, deps) {
         toggleWifiLog: function () {
             var p = wifiServer.listening ? wifiServer.stop() : wifiServer.start();
             return Promise.resolve(p).then(function () { return render(); });
+        },
+        collectDiagnosticLogs: function () {
+            if (collectBusy) return Promise.resolve();
+            collectBusy = true;
+            collectMsg = 'Collecting read-only diagnostics...';
+            render();
+            return buildBundleText(true).then(function (bundle) {
+                var fsMod = require('fs');
+                var pathMod = require('path');
+                if (!ctx.dataDir) throw new Error('App data directory unavailable');
+                try { fsMod.mkdirSync(ctx.dataDir, { recursive: true }); } catch (mkdirErr) {
+                    if (!fsMod.existsSync(ctx.dataDir)) throw mkdirErr;
+                }
+                var stamp = new Date().toISOString().replace(/[:.]/g, '-');
+                var name = 'asd20d-diagnostics-' + stamp + '.txt';
+                var outPath = pathMod.join(ctx.dataDir, name);
+                var tmpPath = outPath + '.tmp';
+                fsMod.writeFileSync(tmpPath, bundle, { encoding: 'utf8', mode: 384 });
+                fsMod.renameSync(tmpPath, outPath);
+                collectAt = new Date().toISOString();
+                collectMsg = 'Saved ' + name + ' (' + Buffer.byteLength(bundle, 'utf8') + ' bytes)';
+                if (!wifiServer.listening) return wifiServer.start().then(function () {
+                    if (wifiServer.error) collectMsg += '; Wi-Fi export error: ' + wifiServer.error;
+                    else collectMsg += '; open ' + wifiServer.url();
+                });
+            }).catch(function (err) {
+                collectMsg = 'Collection failed: ' + String(err && err.message ? err.message : err);
+            }).then(function () {
+                collectBusy = false;
+                return render();
+            });
         },
         cycleOutput: function () {
             settings.set('output_mode', (activeOutputMode() + 1) % 6);

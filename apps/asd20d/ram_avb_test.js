@@ -533,6 +533,15 @@ function formatLog(report) {
     lines.push('=== AUDIO PROCESSES AND RELEVANT FILE DESCRIPTORS ===');
     lines.push(JSON.stringify(report.processes, null, 2));
     lines.push('');
+    lines.push('=== AVB / AUDIO DAEMON RUNTIME DETAILS (/proc) ===');
+    lines.push(JSON.stringify(report.runtimeProcessDetails, null, 2));
+    lines.push('');
+    lines.push('=== MATCHING UNIX DOMAIN SOCKETS (/proc/net/unix) ===');
+    lines.push(JSON.stringify(report.runtimeSockets, null, 2));
+    lines.push('');
+    lines.push('=== AVB / AUDIO SERVICE UNIT DEFINITIONS (READ-ONLY) ===');
+    lines.push(JSON.stringify(report.serviceUnits, null, 2));
+    lines.push('');
     lines.push('=== AUDIO MANAGER PUBLIC TOPOLOGY ===');
     lines.push(JSON.stringify(report.audioManager, null, 2));
     lines.push('');
@@ -555,6 +564,83 @@ function formatLog(report) {
     return lines.join('\n') + '\n';
 }
 
+
+function scanRuntimeProcessDetails(fsMod, pjoin) {
+    var procRoot = pjoin('/proc');
+    var pids = safeReaddir(fsMod, procRoot);
+    var out = [];
+    var checked = 0;
+    var procRe = /^(AudioManager|AVBSourceSinkC|AVBSourceSinkController|AlsaRoutingAdap|avb_streamhandl)/i;
+    for (var i = 0; i < pids.length && checked < 1600 && out.length < 32; i++) {
+        var pid = String(pids[i] || '');
+        if (!/^[0-9]{1,8}$/.test(pid)) continue;
+        checked++;
+        var base = '/proc/' + pid;
+        var comm = safeReadText(fsMod, pjoin(base + '/comm'), 256).replace(/[\\r\\n]+/g, '').trim();
+        if (!procRe.test(comm)) continue;
+        var status = safeReadText(fsMod, pjoin(base + '/status'), 8192);
+        var state = /^State:\\s+(.+)$/m.exec(status);
+        var threads = /^Threads:\\s+([0-9]+)/m.exec(status);
+        var exe = '';
+        try { exe = String(fsMod.readlinkSync(pjoin(base + '/exe'))); } catch (e) {}
+        var mapsRaw = safeReadText(fsMod, pjoin(base + '/maps'), 256 * 1024);
+        var maps = [];
+        var mapLines = mapsRaw.split(/\\r?\\n/);
+        for (var m = 0; m < mapLines.length && maps.length < 80; m++) {
+            if (/avb|ias|someip|audiomanager|smartx|libasound|alsa/i.test(mapLines[m])) {
+                maps.push(mapLines[m].slice(0, 300));
+            }
+        }
+        var fdDir = pjoin(base + '/fd');
+        var fdNames = safeReaddir(fsMod, fdDir);
+        var fdCount = fdNames.length;
+        var fdUnreadable = !safeStat(fsMod, fdDir);
+        out.push({
+            pid: Number(pid),
+            comm: comm,
+            exe: exe,
+            state: state ? state[1].trim() : '',
+            threads: threads ? Number(threads[1]) : null,
+            fdCount: fdCount,
+            fdDirReadable: !fdUnreadable,
+            relevantMappings: maps
+        });
+    }
+    return out;
+}
+
+function scanRuntimeSockets(fsMod, pjoin) {
+    var raw = safeReadText(fsMod, pjoin('/proc/net/unix'), 256 * 1024);
+    var lines = raw.split(/\\r?\\n/);
+    var out = [];
+    for (var i = 0; i < lines.length && out.length < 160; i++) {
+        if (/avb|ias|someip|audiomanager|smartx|routing/i.test(lines[i])) {
+            out.push(lines[i].slice(0, 400));
+        }
+    }
+    return { available: !!raw, matchingUnixSockets: out };
+}
+
+function scanServiceUnits(fsMod, pjoin) {
+    var dirs = ['/etc/systemd/system', '/lib/systemd/system', '/usr/lib/systemd/system', '/etc/init.d'];
+    var out = [];
+    var nameRe = /avb|audio.?manager|smartx|ias|streamhandl/i;
+    for (var d = 0; d < dirs.length; d++) {
+        var dir = dirs[d];
+        var names = safeReaddir(fsMod, pjoin(dir));
+        for (var i = 0; i < names.length && out.length < 80; i++) {
+            var name = String(names[i] || '');
+            if (!nameRe.test(name)) continue;
+            var logical = dir + '/' + name;
+            var st = safeStat(fsMod, pjoin(logical));
+            if (!st || !(st.isFile && st.isFile())) continue;
+            var content = safeReadText(fsMod, pjoin(logical), 16 * 1024);
+            out.push({ path: logical, size: st.size || null, content: content || '(unreadable or empty)' });
+        }
+    }
+    return out;
+}
+
 function runRamAvbTest(opts) {
     var o = opts || {};
     var fsMod = o.fsMod || fsDefault;
@@ -571,6 +657,9 @@ function runRamAvbTest(opts) {
         endpoints: endpoints,
         locks: scanLocks(fsMod, pjoin, inodeMap),
         processes: scanProcesses(fsMod, pjoin),
+        runtimeProcessDetails: scanRuntimeProcessDetails(fsMod, pjoin),
+        runtimeSockets: scanRuntimeSockets(fsMod, pjoin),
+        serviceUnits: scanServiceUnits(fsMod, pjoin),
         audioManager: topologySnapshot(o.am),
         alsa: scanAlsaAliases(fsMod, pjoin),
         alsaProc: scanAlsaProc(fsMod, pjoin),

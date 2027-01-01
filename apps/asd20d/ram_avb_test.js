@@ -576,16 +576,16 @@ function scanRuntimeProcessDetails(fsMod, pjoin) {
         if (!/^[0-9]{1,8}$/.test(pid)) continue;
         checked++;
         var base = '/proc/' + pid;
-        var comm = safeReadText(fsMod, pjoin(base + '/comm'), 256).replace(/[\\r\\n]+/g, '').trim();
+        var comm = safeReadText(fsMod, pjoin(base + '/comm'), 256).replace(/[\r\n]+/g, '').trim();
         if (!procRe.test(comm)) continue;
         var status = safeReadText(fsMod, pjoin(base + '/status'), 8192);
-        var state = /^State:\\s+(.+)$/m.exec(status);
-        var threads = /^Threads:\\s+([0-9]+)/m.exec(status);
+        var state = /^State:\s+(.+)$/m.exec(status);
+        var threads = /^Threads:\s+([0-9]+)/m.exec(status);
         var exe = '';
         try { exe = String(fsMod.readlinkSync(pjoin(base + '/exe'))); } catch (e) {}
         var mapsRaw = safeReadText(fsMod, pjoin(base + '/maps'), 256 * 1024);
         var maps = [];
-        var mapLines = mapsRaw.split(/\\r?\\n/);
+        var mapLines = mapsRaw.split(/\r?\n/);
         for (var m = 0; m < mapLines.length && maps.length < 80; m++) {
             if (/avb|ias|someip|audiomanager|smartx|libasound|alsa/i.test(mapLines[m])) {
                 maps.push(mapLines[m].slice(0, 300));
@@ -611,7 +611,7 @@ function scanRuntimeProcessDetails(fsMod, pjoin) {
 
 function scanRuntimeSockets(fsMod, pjoin) {
     var raw = safeReadText(fsMod, pjoin('/proc/net/unix'), 256 * 1024);
-    var lines = raw.split(/\\r?\\n/);
+    var lines = raw.split(/\r?\n/);
     var out = [];
     for (var i = 0; i < lines.length && out.length < 160; i++) {
         if (/avb|ias|someip|audiomanager|smartx|routing/i.test(lines[i])) {

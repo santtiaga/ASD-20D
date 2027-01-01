@@ -583,6 +583,7 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
     int start_err_logged = 0;
     double pace_wait_since = 0.0;
     int pace_wait_logged = 0;
+    double next_latency_log_s = 0.0;
 
     __atomic_store_n(&g_stat.max_block_us, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_stat.underruns, 0, __ATOMIC_RELAXED);
@@ -631,11 +632,33 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
                     pcm_state = 2; /* PREPARED */
                 }
             }
+            int delay_valid = (pending >= 0);
             if (pending < 0 && buf_frames > 0) {
                 long av = g_alsa.avail_update(pcm);
                 if (av >= 0) {
                     pending = (buf_frames > (unsigned long)av) ? (long)(buf_frames - (unsigned long)av) : 0;
+                    delay_valid = 1;
                 }
+            }
+
+            /* Periodic ALSA queue telemetry. This is queued PCM time, not
+             * end-to-end acoustic latency (SmartX/DSP/amplifier are downstream). */
+            double latency_now_s = now_mono_s();
+            if (latency_now_s >= next_latency_log_s) {
+                unsigned rate_for_log = rate_u ? rate_u : 1u;
+                double pending_ms = delay_valid ? ((double)pending * 1000.0 / (double)rate_for_log) : -1.0;
+                double target_ms = (double)target_fill * 1000.0 / (double)rate_for_log;
+                double buffer_ms = buf_frames ? ((double)buf_frames * 1000.0 / (double)rate_for_log) : -1.0;
+                double period_ms = per_frames ? ((double)per_frames * 1000.0 / (double)rate_for_log) : -1.0;
+                char lm[320];
+                snprintf(lm, sizeof(lm),
+                         "mode=%u ch=%u rate=%u state=%d delay_valid=%d queued_frames=%ld queued_ms=%.2f target_frames=%lu target_ms=%.2f buffer_frames=%lu buffer_ms=%.2f period_frames=%lu period_ms=%.2f underruns=%u",
+                         (unsigned)pcm_mode, ch, rate_u, pcm_state, delay_valid, pending,
+                         pending_ms, target_fill, target_ms, buf_frames, buffer_ms,
+                         per_frames, period_ms,
+                         __atomic_load_n(&g_stat.underruns, __ATOMIC_RELAXED));
+                log_msg("LATENCY_ALSA_QUEUE", lm);
+                next_latency_log_s = latency_now_s + 2.0;
             }
 
             if (pcm_state == 2 /* PREPARED */ && pending > 0) {

@@ -14,5 +14,5 @@ d9568eec200247b3f3c12c61fd4238cb208561b09b87946fc8c25b66c3437ec9  systemd/asd20d
 d184ddad50ae0d28f3b74c24f0aa5fca3ace29fed0b76b02c43decea73ff6ce9  systemd/asd20d-smartx-boot.js
 f568d8a80fda3bc2738e9e846cf21d70e614911ea3bac3ffb130c91b0916550c  systemd/asd20d-engine-postinstall.sh
 21ce9e91fcff0238523b355ba37abbbdcf90b53869f6d55673c073ae176365aa  systemd/asd20d-fw.sh
-f9adb3d17d497b84ae05cf01589cc8849a0228d8ef741c11ab7d4a99ee62411f  /home/antigravity/ASD-20D/tools/mgu-lowlat-patch.js
-af20c2749a457ccd064dd8561c5f33ec09ef09272ead9b6ea20a94a540f5da28  /home/antigravity/ASD-20D/native/asd20d-smartx-plugin/prebuilt/libasd20d_smartx_plugin.so
+f9adb3d17d497b84ae05cf01589cc8849a0228d8ef741c11ab7d4a99ee62411f  /home/runner/work/ASD-20D/ASD-20D/tools/mgu-lowlat-patch.js
+57c76b5464811d0b0067886c5ee445a4a51c74a218e40d3b451ee6d86775094d  /home/runner/work/ASD-20D/ASD-20D/native/asd20d-smartx-plugin/prebuilt/libasd20d_smartx_plugin.so

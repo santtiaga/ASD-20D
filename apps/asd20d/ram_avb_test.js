@@ -10,10 +10,24 @@ var fsDefault = require('fs');
 var path = require('path');
 
 var LOG_FILE = 'ram-avb-test.log';
+var ENGINE_LOG_PATH = '/run/asd20d-engine.log';
 var MAX_PROC = 1200;
 var MAX_ENDPOINTS = 220;
 var MAX_BINARY_BYTES = 2 * 1024 * 1024;
 var MAX_TEXT_BYTES = 64 * 1024;
+var MAX_ENGINE_LOG_BYTES = 256 * 1024;
+
+var PCM_LOG_EVENTS = [
+    'PCM_SOURCE_CREATED',
+    'PCM_ENDPOINT_OPENED',
+    'PCM_FORMAT_NEGOTIATED',
+    'PCM_WRITE_STARTED',
+    'PCM_WRITE_OK',
+    'PCM_WRITE_FAILED',
+    'PCM_UNDERRUN',
+    'PCM_RECOVERED',
+    'PCM_CLOSED'
+];
 
 var PROCESS_RE = /^(AudioManager|AVBSourceSinkC|AVBSourceSinkController|AlsaRoutingAdap|avb_streamhandl)/i;
 var ENDPOINT_RE = /RAM_GW|AVB_RAM_GW|MGU_GW_[1-6]/i;
@@ -443,6 +457,178 @@ function topologySnapshot(am) {
     };
 }
 
+function readTailText(fsMod, fullPath, maxBytes) {
+    var fd;
+    try {
+        var st = safeStat(fsMod, fullPath);
+        if (!st || typeof st.size !== 'number' || st.size <= 0) return '';
+        var lim = maxBytes > 0 ? Math.floor(maxBytes) : MAX_ENGINE_LOG_BYTES;
+        var toRead = st.size > lim ? lim : st.size;
+        var startPos = st.size > lim ? (st.size - lim) : 0;
+        var buf = Buffer.alloc(toRead);
+        fd = fsMod.openSync(fullPath, 'r');
+        var total = 0;
+        while (total < toRead) {
+            var n = fsMod.readSync(fd, buf, total, toRead - total, startPos + total);
+            if (!n || n <= 0) break;
+            total += n;
+        }
+        return (total === toRead ? buf : buf.slice(0, total)).toString('utf8');
+    } catch (e) {
+        return '';
+    } finally {
+        if (fd !== undefined) {
+            try { fsMod.closeSync(fd); } catch (closeError) {}
+        }
+    }
+}
+
+function parseKvPairs(text) {
+    var out = {};
+    var re = /([A-Za-z_][A-Za-z0-9_]*)=([^\s]+)/g;
+    var m;
+    while ((m = re.exec(text)) !== null) {
+        out[m[1]] = m[2];
+    }
+    return out;
+}
+
+function parsePcmTelemetry(fsMod, pjoin) {
+    var raw = readTailText(fsMod, pjoin(ENGINE_LOG_PATH), MAX_ENGINE_LOG_BYTES);
+    var counts = {};
+    for (var i = 0; i < PCM_LOG_EVENTS.length; i++) {
+        counts[PCM_LOG_EVENTS[i]] = 0;
+    }
+    var outputsByEp = {};
+    var outputOrder = [];
+    var recentEvents = [];
+    var lines = raw ? raw.split(/\r?\n/) : [];
+    for (var j = 0; j < lines.length; j++) {
+        var line = lines[j];
+        if (!line || line.indexOf('PCM_') < 0) continue;
+        var matched = '';
+        for (var e = 0; e < PCM_LOG_EVENTS.length; e++) {
+            var ev = PCM_LOG_EVENTS[e];
+            if (line.indexOf(ev) >= 0) {
+                matched = ev;
+                counts[ev]++;
+                break;
+            }
+        }
+        if (!matched) continue;
+        recentEvents.push(line.slice(0, 320));
+        if (recentEvents.length > 40) recentEvents.shift();
+        var kv = parseKvPairs(line);
+        if (kv.endpoint) {
+            var ep = kv.endpoint;
+            var rec = outputsByEp[ep];
+            if (!rec) {
+                rec = {
+                    endpoint: ep,
+                    rate: 0,
+                    channels: 0,
+                    format: '',
+                    frames_written: 0,
+                    bytes_written: 0,
+                    write_errors: 0,
+                    underruns: 0,
+                    lastEvent: ''
+                };
+                outputsByEp[ep] = rec;
+                outputOrder.push(ep);
+            }
+            rec.lastEvent = matched;
+            if (kv.rate !== undefined && isFinite(Number(kv.rate))) rec.rate = Number(kv.rate);
+            if (kv.channels !== undefined && isFinite(Number(kv.channels))) rec.channels = Number(kv.channels);
+            if (kv.format !== undefined) rec.format = String(kv.format);
+            if (kv.frames_written !== undefined && isFinite(Number(kv.frames_written))) rec.frames_written = Number(kv.frames_written);
+            if (kv.bytes_written !== undefined && isFinite(Number(kv.bytes_written))) rec.bytes_written = Number(kv.bytes_written);
+            if (kv.write_errors !== undefined && isFinite(Number(kv.write_errors))) rec.write_errors = Number(kv.write_errors);
+            if (kv.underruns !== undefined && isFinite(Number(kv.underruns))) rec.underruns = Number(kv.underruns);
+        }
+    }
+    var outputs = [];
+    for (var k = 0; k < outputOrder.length; k++) {
+        outputs.push(outputsByEp[outputOrder[k]]);
+    }
+    return {
+        logPath: ENGINE_LOG_PATH,
+        logFound: !!raw,
+        eventCounts: counts,
+        outputs: outputs,
+        recentEvents: recentEvents
+    };
+}
+
+function buildAmRoutingAvailability(am) {
+    var a = am || {};
+    var sources = Array.isArray(a.sources) ? a.sources : [];
+    var sinks = Array.isArray(a.sinks) ? a.sinks : [];
+    var availCount = 0;
+    var unavailCount = 0;
+    var ramSourcesPublic = [];
+    var oapSources = [];
+    for (var i = 0; i < sources.length; i++) {
+        var s = sources[i];
+        var sn = String(s.name || '');
+        var av = String(s.availability || '');
+        if (av === 'A_AVAILABLE' || av === '1') availCount++;
+        else unavailCount++;
+        if (/RAM_GW|AVB_RAM_GW/i.test(sn)) ramSourcesPublic.push(s);
+        if (/^(OAPGenericMedia|OAPGenericOverlay|OAPGenericInterrupt|CarLifeMedia)$/i.test(sn)) {
+            oapSources.push(s);
+        }
+    }
+    var ramSinksPublic = [];
+    for (var j = 0; j < sinks.length; j++) {
+        var sk = sinks[j];
+        var skn = String(sk.name || '');
+        if (/^(InputA_Main|InputB_Main|RAM_GW_)/i.test(skn)) ramSinksPublic.push(sk);
+    }
+
+    var rt = a.routing && typeof a.routing === 'object' ? a.routing : null;
+    var rtDomains = rt && Array.isArray(rt.domains) ? rt.domains : [];
+    var rtSources = rt && Array.isArray(rt.sources) ? rt.sources : [];
+    var rtSinks = rt && Array.isArray(rt.sinks) ? rt.sinks : [];
+    var rtRamSources = [];
+    var rtAvbSources = [];
+    for (var rs = 0; rs < rtSources.length; rs++) {
+        var rsr = rtSources[rs];
+        if (/^RAM_GW_/i.test(String(rsr.name || ''))) rtRamSources.push(rsr);
+        else if (/^AVB_/i.test(String(rsr.name || ''))) rtAvbSources.push(rsr);
+    }
+    var rtRamSinks = [];
+    var rtMguSinks = [];
+    for (var rk = 0; rk < rtSinks.length; rk++) {
+        var rkr = rtSinks[rk];
+        if (/^(InputA_Main|InputB_Main|RAM_GW_)/i.test(String(rkr.name || ''))) rtRamSinks.push(rkr);
+        else if (/^MGU_GW_/i.test(String(rkr.name || ''))) rtMguSinks.push(rkr);
+    }
+
+    return {
+        commandControl: {
+            available: !!a.available,
+            publicSourceCount: sources.length,
+            publicAvailableCount: availCount,
+            publicUnavailableCount: unavailCount,
+            ramSourcesInPublicList: ramSourcesPublic,
+            ramSinksInPublicList: ramSinksPublic,
+            oapSources: oapSources
+        },
+        routingControlObserver: {
+            available: !!(rt && rt.available),
+            iface: (rt && rt.iface) ? rt.iface : 'org.genivi.am.routinginterface.RoutingControlObserver',
+            domains: rtDomains,
+            ramSources: rtRamSources,
+            ramSinks: rtRamSinks,
+            avbSources: rtAvbSources,
+            mguSinks: rtMguSinks,
+            errors: rt && Array.isArray(rt.errors) ? rt.errors : []
+        },
+        staticConfigNote: 'DOMAIN_RAM.bin (domainID=1) defines RAM_GW_1..4_SOURCE (142..145), RAM_GW_1..6_SINK (139..144), InputA_Main (129), InputB_Main (130) with visible=0.'
+    };
+}
+
 function buildSummary(report) {
     var files = report.configBinaries || [];
     var domainRam = null;
@@ -471,6 +657,16 @@ function buildSummary(report) {
     var hasAdapter = hasProcess(/AlsaRoutingAdap/i);
     var hasAvbController = hasProcess(/AVBSourceSinkC/i);
     var hasStreamHandler = hasProcess(/avb_streamhandl/i);
+    var pcm = report.pcmTelemetry || { eventCounts: {}, outputs: [] };
+    var pcmFrames = 0;
+    for (var po = 0; po < pcm.outputs.length; po++) pcmFrames += pcm.outputs[po].frames_written || 0;
+    var amRt = report.amRoutingAvailability && report.amRoutingAvailability.routingControlObserver
+        ? report.amRoutingAvailability.routingControlObserver
+        : { available: false, ramSources: [], ramSinks: [] };
+    var rtRamSrcFound = 0;
+    for (var rs = 0; rs < amRt.ramSources.length; rs++) if (amRt.ramSources[rs].found) rtRamSrcFound++;
+    var rtRamSnkFound = 0;
+    for (var rk = 0; rk < amRt.ramSinks.length; rk++) if (amRt.ramSinks[rk].found) rtRamSnkFound++;
     var rows = [
         { tag: 'DOMAIN_RAM', text: ramConfig ? 'RAM_GW_Out_1-4 found in configuration' : 'RAM_GW_Out_1-4 not confirmed in DOMAIN_RAM.bin', status: ramConfig ? 'ok' : 'warn' },
         { tag: 'AVB CONFIG', text: avbConfigPresent ? 'AVB_RAM_GW_1-4 source/sink definitions found' : 'AVB RAM gateway definitions incomplete / not found', status: avbConfigPresent ? 'ok' : 'warn' },
@@ -479,6 +675,8 @@ function buildSummary(report) {
         { tag: 'LOCK MAP', text: lockCount + ' lock file(s) correlated with /proc/locks', status: lockCount ? 'accent' : 'dim' },
         { tag: 'PROCESSES', text: 'AM=' + (hasProcess(/^AudioManager$/i) ? 'yes' : 'no') + ' AVB controller=' + (hasAvbController ? 'yes' : 'no') + ' stream handler=' + (hasStreamHandler ? 'yes' : 'no') + ' routing adapter=' + (hasAdapter ? 'yes' : 'no'), status: hasAvbController && hasStreamHandler ? 'ok' : 'warn' },
         { tag: 'AM INPUTS', text: 'InputA_Main=' + (report.audioManager.inputAMainVisible ? 'visible' : 'not in public sink list') + ' InputB_Main=' + (report.audioManager.inputBMainVisible ? 'visible' : 'not in public sink list'), status: 'accent' },
+        { tag: 'AM ROUTING', text: amRt.available ? ('RoutingControlObserver reachable; RAM sources=' + rtRamSrcFound + ' sinks=' + rtRamSnkFound) : 'RoutingControlObserver unavailable or not returned', status: (rtRamSrcFound > 0 || rtRamSnkFound > 0) ? 'ok' : 'warn' },
+        { tag: 'PCM OUTPUT', text: 'outputs=' + pcm.outputs.length + ' frames_written=' + pcmFrames + ' write_ok=' + ((pcm.eventCounts && pcm.eventCounts.PCM_WRITE_OK) || 0) + ' underruns=' + ((pcm.eventCounts && pcm.eventCounts.PCM_UNDERRUN) || 0), status: pcmFrames > 0 ? 'ok' : 'dim' },
         { tag: 'ALSA ALIAS', text: report.alsa.avbAliasesSmartx ? 'pcm.avb aliases pcm.smartx (not an independent backend)' : 'pcm.avb -> pcm.smartx alias not observed', status: report.alsa.avbAliasesSmartx ? 'warn' : 'dim' },
         { tag: 'HOST ALSA', text: 'snd-aloop=' + (report.hostAlsa.sndAloopLoaded ? 'loaded' : (report.hostAlsa.moduleFiles.length ? 'module file present' : 'not detected')) + '; /dev/snd=' + report.hostAlsa.devSndNodes.length + '; open handles=' + report.hostAlsa.fdHolders.length + '; modprobe dry-run=' + report.hostAlsa.modprobeDryRun.status, status: report.hostAlsa.sndAloopLoaded || report.hostAlsa.moduleFiles.length ? 'accent' : 'warn' }
     ];
@@ -523,6 +721,12 @@ function formatLog(report) {
         var row = report.summary[i];
         lines.push('[' + row.status.toUpperCase() + '] ' + row.tag + ': ' + row.text);
     }
+    lines.push('');
+    lines.push('=== PCM OUTPUT LIFECYCLE & VOLUME METRICS ===');
+    lines.push(JSON.stringify(report.pcmTelemetry, null, 2));
+    lines.push('');
+    lines.push('=== AUDIO MANAGER ROUTING AVAILABILITY (SEPARATE FROM AVB, READ-ONLY) ===');
+    lines.push(JSON.stringify(report.amRoutingAvailability, null, 2));
     lines.push('');
     lines.push('=== ENDPOINT OBJECTS ===');
     lines.push(JSON.stringify(report.endpoints, null, 2));
@@ -654,6 +858,8 @@ function runRamAvbTest(opts) {
         schema: 1,
         at: new Date().toISOString(),
         runtime: { node: process.version || '', platform: process.platform || '', arch: process.arch || '' },
+        pcmTelemetry: parsePcmTelemetry(fsMod, pjoin),
+        amRoutingAvailability: buildAmRoutingAvailability(o.am),
         endpoints: endpoints,
         locks: scanLocks(fsMod, pjoin, inodeMap),
         processes: scanProcesses(fsMod, pjoin),
@@ -686,6 +892,9 @@ function readSavedLog(fsMod, dataDir) {
 module.exports = {
     runRamAvbTest: runRamAvbTest,
     readSavedLog: readSavedLog,
+    parsePcmTelemetry: parsePcmTelemetry,
+    buildAmRoutingAvailability: buildAmRoutingAvailability,
+    PCM_LOG_EVENTS: PCM_LOG_EVENTS,
     LOG_FILE: LOG_FILE,
     SYSTEM_PATHS: SYSTEM_PATHS
 };

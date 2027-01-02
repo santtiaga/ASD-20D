@@ -15,6 +15,7 @@ const fs = require('fs');
 const path = require('path');
 
 const AM_IFACE = 'org.genivi.am.commandinterface.CommandControl';
+const AM_ROUTING_IFACE = 'org.genivi.am.routinginterface.RoutingControlObserver';
 const OVERLAY_SOURCE_ID = 1048;   // OAPGenericOverlay
 const MEDIA_51_SOURCE_ID = 1046;  // OAPGenericMedia
 const INTERRUPT_SOURCE_ID = 1047; // OAPGenericInterrupt
@@ -24,6 +25,23 @@ const FRONT_SINK_ID = 1024;       // MediaSink_Front
 const MAIN_SINK_ID = 1;           // MainSink
 const CALL_TIMEOUT_MS = 3500;
 const ERR_OK = 0;
+
+var ROUTING_PEEK_DOMAINS = [
+    'DOMAIN_RAM', 'DOMAIN_AVB', 'DOMAIN_MGU', 'DOMAIN_MGU_ENCODED'
+];
+var ROUTING_PEEK_SOURCES = [
+    'RAM_GW_1_SOURCE', 'RAM_GW_2_SOURCE', 'RAM_GW_3_SOURCE', 'RAM_GW_4_SOURCE',
+    'AVB_RAM_GW_1_SOURCE', 'AVB_RAM_GW_2_SOURCE', 'AVB_RAM_GW_3_SOURCE',
+    'AVB_RAM_GW_4_SOURCE', 'AVB_RAM_GW_5_SOURCE', 'AVB_RAM_GW_6_SOURCE',
+    'AVB_MGU_GW_1_SOURCE', 'AVB_MGU_GW_2_SOURCE', 'AVB_MGU_GW_5_SOURCE',
+    'CarLifeMedia', 'OAPGenericMedia', 'OAPGenericOverlay'
+];
+var ROUTING_PEEK_SINKS = [
+    'MainSink', 'InputA_Main', 'InputB_Main',
+    'RAM_GW_1_SINK', 'RAM_GW_2_SINK', 'RAM_GW_3_SINK',
+    'RAM_GW_4_SINK', 'RAM_GW_5_SINK', 'RAM_GW_6_SINK',
+    'MGU_GW_1_SINK', 'MGU_GW_2_SINK', 'MGU_GW_5_SINK'
+];
 
 const ALWAYS_PROMPT_RE = /pdc|park|warn|gong|chime|alarm|emerg|ecall/i;
 const SPEECH_PROMPT_RE = /nav|guid|speech|voice|sds|tts|dialog|phone|call|ringt|traffic|announc|notif|message|sms|interrupt/i;
@@ -73,6 +91,7 @@ function OverlayRoute(opts) {
     this.log = o.log || { info: function () {}, warn: function () {} };
     this.notePath = o.dataDir ? path.join(o.dataDir, 'route-open.json') : null;
     this.proxy = null;
+    this.routingProxy = null;
     this.ownedId = 0;
     this.ownedSource = 0;
     this.reusedSource = 0;
@@ -118,6 +137,18 @@ OverlayRoute.prototype._ensureProxy = function () {
     }
     return this.signals.proxy(AM_IFACE, '1').then(function (p) {
         self.proxy = p;
+        return p;
+    });
+};
+
+OverlayRoute.prototype._ensureRoutingProxy = function () {
+    var self = this;
+    if (this.routingProxy) return Promise.resolve(this.routingProxy);
+    if (!this.signals || !this.signals.proxy) {
+        return Promise.reject(new Error('SOME/IP signals unavailable'));
+    }
+    return this.signals.proxy(AM_ROUTING_IFACE, '1').then(function (p) {
+        self.routingProxy = p;
         return p;
     });
 };
@@ -210,9 +241,124 @@ function availText(a) {
     return String(a);
 }
 
+function peekIdOf(reply, fieldName) {
+    if (reply === undefined || reply === null) return null;
+    if (typeof reply === 'number') return reply > 0 ? reply : null;
+    if (typeof reply !== 'object') return null;
+    if (reply[fieldName] !== undefined && reply[fieldName] !== null) {
+        var n = Number(reply[fieldName]);
+        return isFinite(n) && n > 0 ? n : null;
+    }
+    var keys = Object.keys(reply);
+    for (var i = 0; i < keys.length; i++) {
+        if (/ID$/i.test(keys[i])) {
+            var v = Number(reply[keys[i]]);
+            if (isFinite(v) && v > 0) return v;
+        }
+    }
+    return null;
+}
+
+OverlayRoute.prototype.inspectRouting = function () {
+    var self = this;
+    var empty = {
+        available: false,
+        iface: AM_ROUTING_IFACE,
+        domains: [],
+        sources: [],
+        sinks: [],
+        ramSourcesFound: [],
+        ramSinksFound: [],
+        errors: []
+    };
+    return this._ensureRoutingProxy().then(function (p) {
+        var errors = [];
+        function peekList(method, names, idField) {
+            var out = [];
+            var chain = Promise.resolve();
+            for (var i = 0; i < names.length; i++) {
+                (function (targetName) {
+                    chain = chain.then(function () {
+                        return self.signals.call(p, method, { name: targetName }, CALL_TIMEOUT_MS).then(function (reply) {
+                            var errCode = errorCodeOf(reply);
+                            var idVal = (errCode === ERR_OK) ? peekIdOf(reply, idField) : null;
+                            out.push({
+                                name: targetName,
+                                id: idVal,
+                                found: idVal !== null && errCode === ERR_OK,
+                                amError: errCode
+                            });
+                        }, function (err) {
+                            errors.push(method + '(' + targetName + '): ' + (err && err.message ? err.message : String(err)));
+                            out.push({
+                                name: targetName,
+                                id: null,
+                                found: false,
+                                error: err && err.message ? err.message : String(err)
+                            });
+                        });
+                    });
+                })(names[i]);
+            }
+            return chain.then(function () { return out; });
+        }
+        return peekList('peekDomain', ROUTING_PEEK_DOMAINS, 'domainID').then(function (domains) {
+            return peekList('peekSource', ROUTING_PEEK_SOURCES, 'sourceID').then(function (sources) {
+                return peekList('peekSink', ROUTING_PEEK_SINKS, 'sinkID').then(function (sinks) {
+                    var ramSourcesFound = [];
+                    var ramSinksFound = [];
+                    var anyFound = false;
+                    for (var d = 0; d < domains.length; d++) {
+                        if (domains[d].found) anyFound = true;
+                    }
+                    for (var s = 0; s < sources.length; s++) {
+                        if (sources[s].found) {
+                            anyFound = true;
+                            if (/^RAM_GW_/i.test(sources[s].name)) ramSourcesFound.push(sources[s]);
+                        }
+                    }
+                    for (var k = 0; k < sinks.length; k++) {
+                        if (sinks[k].found) {
+                            anyFound = true;
+                            if (/^(InputA_Main|InputB_Main|RAM_GW_)/i.test(sinks[k].name)) ramSinksFound.push(sinks[k]);
+                        }
+                    }
+                    return {
+                        available: anyFound || errors.length === 0,
+                        iface: AM_ROUTING_IFACE,
+                        domains: domains,
+                        sources: sources,
+                        sinks: sinks,
+                        ramSourcesFound: ramSourcesFound,
+                        ramSinksFound: ramSinksFound,
+                        errors: errors
+                    };
+                });
+            });
+        });
+    }, function (err) {
+        empty.errors.push(err && err.message ? err.message : String(err));
+        return empty;
+    });
+};
+
 OverlayRoute.prototype.inspectAll = function () {
     var self = this;
     var errors = [];
+    var routingPromise = this.inspectRouting().then(function (rt) {
+        return rt;
+    }, function (err) {
+        return {
+            available: false,
+            iface: AM_ROUTING_IFACE,
+            domains: [],
+            sources: [],
+            sinks: [],
+            ramSourcesFound: [],
+            ramSinksFound: [],
+            errors: [err && err.message ? err.message : String(err)]
+        };
+    });
     return this._ensureProxy().then(function (p) {
         function safeCall(method, args) {
             return self.signals.call(p, method, args || {}, CALL_TIMEOUT_MS).then(function (res) {
@@ -225,12 +371,14 @@ OverlayRoute.prototype.inspectAll = function () {
         return Promise.all([
             safeCall('getListMainSinks'),
             safeCall('getListMainSources'),
-            safeCall('getListMainConnections')
+            safeCall('getListMainConnections'),
+            routingPromise
         ]);
     }).then(function (res) {
         var rawSinks = res[0] ? extractList(res[0]) : [];
         var rawSources = res[1] ? extractList(res[1]) : [];
         var rawConns = res[2] ? extractList(res[2]) : [];
+        var routingInfo = res[3] || null;
         var mainSinkSoundProps = [];
 
         var sinkMap = {};
@@ -285,17 +433,21 @@ OverlayRoute.prototype.inspectAll = function () {
             sources: sources,
             connections: connections,
             mainSinkSoundProps: mainSinkSoundProps,
+            routing: routingInfo,
             errors: errors
         };
     }, function (err) {
-        return {
-            available: false,
-            sinks: [],
-            sources: [],
-            connections: [],
-            mainSinkSoundProps: [],
-            errors: [err && err.message ? err.message : String(err)]
-        };
+        return routingPromise.then(function (routingInfo) {
+            return {
+                available: false,
+                sinks: [],
+                sources: [],
+                connections: [],
+                mainSinkSoundProps: [],
+                routing: routingInfo,
+                errors: [err && err.message ? err.message : String(err)]
+            };
+        });
     });
 };
 

@@ -895,19 +895,19 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     }
 });
 
-test('mgu-repo.json v0.5.9 schema: 1 integrity, app v0.5.9, engine v0.5.9, on-car oap-sdk build, and renderd tools', () => {
+test('mgu-repo.json v0.5.10 schema: 1 integrity, app v0.5.10, engine v0.5.10, on-car oap-sdk build, and renderd tools', () => {
     const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
     const appJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
     assert.equal(repo.schema, 1);
-    assert.equal(appJson.version, '0.5.9');
-    assert.equal(appJson.requires['asd20d-engine'], '0.5.9');
+    assert.equal(appJson.version, '0.5.10');
+    assert.equal(appJson.requires['asd20d-engine'], '0.5.10');
     const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
     const appComp = repo.components.find((c) => c.id === 'asd20d');
     assert.ok(engineComp && appComp);
-    assert.equal(engineComp.version, '0.5.9');
+    assert.equal(engineComp.version, '0.5.10');
     assert.equal(engineComp.requires['mgu-deploy'], '0.7.0');
     assert.equal(appComp.requires['mgu-deploy'], '0.7.0');
-    assert.equal(appComp.requires['asd20d-engine'], '0.5.9');
+    assert.equal(appComp.requires['asd20d-engine'], '0.5.10');
     assert.equal(appComp.requires['idrive7-renderd'], '2.1.19');
     assert.equal(appComp.requires['mgu-inputgate'], '1.1.0');
     assert.equal(appComp.build.python, 'kit/tools/build.py');
@@ -918,7 +918,7 @@ test('mgu-repo.json v0.5.9 schema: 1 integrity, app v0.5.9, engine v0.5.9, on-ca
     assert.ok(fs.existsSync(path.join(ROOT, 'kit', 'renderd', 'prebuilt', 'mgu-renderd')));
 });
 
-test('asd20d-engine v0.5.9 systemd units, drop-ins, component.json, postInstall, fw helper, and ELF ABI compatibility for MGU', () => {
+test('asd20d-engine v0.5.10 systemd units, drop-ins, component.json, postInstall, fw helper, and ELF ABI compatibility for MGU', () => {
     const { execFileSync } = require('child_process');
     const prebuiltDir = path.join(ROOT, 'native', 'asd20d-engine', 'prebuilt');
     const svc = fs.readFileSync(path.join(prebuiltDir, 'asd20d-engine.service'), 'utf8');
@@ -939,7 +939,7 @@ test('asd20d-engine v0.5.9 systemd units, drop-ins, component.json, postInstall,
     assert.ok(bootSvc.includes('ExecStart=-/usr/bin/node /var/opt/asd20d-engine/current/asd20d-smartx-boot.js prepare'));
 
     const comp = JSON.parse(fs.readFileSync(path.join(prebuiltDir, 'component.json'), 'utf8'));
-    assert.equal(comp.version, '0.5.9');
+    assert.equal(comp.version, '0.5.10');
     assert.equal(comp.requires['mgu-deploy'], '0.7.0');
     assert.deepEqual(comp.activate, ['node', 'asd20d-smartx-boot.js', 'activate']);
     assert.deepEqual(comp.deactivate, ['node', 'asd20d-smartx-boot.js', 'deactivate']);
@@ -1592,7 +1592,7 @@ test('asd20d-smartx-boot.js prepare/confirm, SHM pre-init, isolated plugins dir,
 
         // 1. Happy path prepare() defaults to stock 1024x3 (lowlatProfile: 'off')
         const st1 = boot.prepare(makeOpts());
-        assert.equal(st1.version, '0.5.9');
+        assert.equal(st1.version, '0.5.10');
         assert.equal(st1.armed, true);
         assert.equal(st1.reason, 'armed');
         assert.equal(st1.lowlatProfile, 'off');
@@ -1891,7 +1891,7 @@ test('readSmartxShmSnapshot() and main.js merge live 256-byte SHM diagnostics in
         buf.write('mgu.mixer', 156, 'utf8');
         buf.write('MGU_GW_1_SINK_CF_48_MULTICHANNEL_mix', 188, 'utf8');
         fs.writeFileSync(shmFile, buf);
-        fs.writeFileSync(statusFile, JSON.stringify({ version: '0.5.9', armed: true, pluginLoaded: true, confirmed: true }));
+        fs.writeFileSync(statusFile, JSON.stringify({ version: '0.5.10', armed: true, pluginLoaded: true, confirmed: true }));
 
         const snap = boot.readSmartxShmSnapshot(shmFile, fs);
         assert.equal(snap.valid, true);
@@ -1939,7 +1939,7 @@ test('readSmartxShmSnapshot() and main.js merge live 256-byte SHM diagnostics in
             );
             assert.ok(typeof capturedGetSmartx === 'function');
             const merged = JSON.parse(capturedGetSmartx());
-            assert.equal(merged.version, '0.5.9');
+            assert.equal(merged.version, '0.5.10');
             assert.equal(merged.shm.valid, true);
             assert.equal(merged.shm.stat.mixedBlocks, 42);
             assert.equal(merged.shm.stat.diagFlags, 0xc3);
@@ -2203,6 +2203,170 @@ test('v0.5.9 restoreIfRequested(), signature guards, SHA-256 backup restore, and
         await ctrl.stop();
         assert.equal(ctrl.buildViewModel().restoreState, 'done');
         assert.ok(/restored/i.test(ctrl.buildViewModel().restoreMsg));
+    } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+});
+
+test('v0.5.10 app.json declares read-only RoutingControlObserver peek methods only', () => {
+    const appJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
+    const rt = appJson.signals && appJson.signals['org.genivi.am.routinginterface.RoutingControlObserver'];
+    assert.ok(rt, 'RoutingControlObserver must be declared in app.json');
+    assert.equal(rt._instances, '1');
+    assert.ok(rt._optional, 'RoutingControlObserver must be optional');
+    assert.deepEqual(rt._methods, [
+        'peekDomain',
+        'peekSource',
+        'peekSink',
+        'peekSourceClassID',
+        'peekSinkClassID'
+    ]);
+    for (const m of rt._methods) {
+        assert.equal(/^hook|ack|register|deregister|update|confirm/i.test(m), false, `mutating method ${m} forbidden in read-only probe`);
+    }
+});
+
+test('v0.5.10 OverlayRoute.inspectRouting() and inspectAll() probe RAM IDs read-only and degrade cleanly', async () => {
+    const domainIds = { DOMAIN_RAM: 1, DOMAIN_AVB: 3, DOMAIN_MGU: 2, DOMAIN_MGU_ENCODED: 5 };
+    const sourceIds = { RAM_GW_1_SOURCE: 142, RAM_GW_2_SOURCE: 143, AVB_RAM_GW_1_SOURCE: 640, CarLifeMedia: 287 };
+    const sinkIds = { MainSink: 1, InputA_Main: 129, InputB_Main: 130, RAM_GW_1_SINK: 139 };
+
+    const mockSignals = {
+        proxy(iface) {
+            if (iface === 'org.genivi.am.commandinterface.CommandControl') {
+                return Promise.resolve({ iface });
+            }
+            if (iface === 'org.genivi.am.routinginterface.RoutingControlObserver') {
+                return Promise.resolve({ iface });
+            }
+            return Promise.reject(new Error('unexpected iface ' + iface));
+        },
+        call(p, method, args) {
+            if (p.iface === 'org.genivi.am.commandinterface.CommandControl') {
+                if (method === 'getListMainSinks') {
+                    return Promise.resolve({ amError: 0, listMainSinks: [{ sinkID: 1, name: 'MainSink', volume: 30, availability: 'A_AVAILABLE' }] });
+                }
+                if (method === 'getListMainSources') {
+                    return Promise.resolve({ amError: 0, listMainSources: [{ sourceID: 1046, name: 'OAPGenericMedia', availability: 'A_AVAILABLE' }] });
+                }
+                if (method === 'getListMainConnections') {
+                    return Promise.resolve({ amError: 0, listConnections: [] });
+                }
+            }
+            if (p.iface === 'org.genivi.am.routinginterface.RoutingControlObserver') {
+                const nm = args && args.name;
+                if (method === 'peekDomain') {
+                    return domainIds[nm] ? Promise.resolve({ amError: 0, domainID: domainIds[nm] }) : Promise.resolve({ amError: 8, domainID: 0 });
+                }
+                if (method === 'peekSource') {
+                    return sourceIds[nm] ? Promise.resolve({ amError: 0, sourceID: sourceIds[nm] }) : Promise.resolve({ amError: 8, sourceID: 0 });
+                }
+                if (method === 'peekSink') {
+                    return sinkIds[nm] ? Promise.resolve({ amError: 0, sinkID: sinkIds[nm] }) : Promise.resolve({ amError: 8, sinkID: 0 });
+                }
+            }
+            return Promise.reject(new Error('unexpected call ' + method));
+        }
+    };
+
+    const route = new OverlayRoute({ signals: mockSignals, log: { info() {}, warn() {} } });
+    const all = await route.inspectAll();
+    assert.equal(all.available, true);
+    assert.ok(all.routing && all.routing.available === true);
+    assert.equal(all.routing.domains.find((d) => d.name === 'DOMAIN_RAM').id, 1);
+    assert.equal(all.routing.ramSourcesFound.find((s) => s.name === 'RAM_GW_1_SOURCE').id, 142);
+    assert.equal(all.routing.ramSinksFound.find((s) => s.name === 'InputA_Main').id, 129);
+    assert.equal(all.routing.ramSinksFound.find((s) => s.name === 'RAM_GW_1_SINK').id, 139);
+
+    // Graceful degradation when RoutingControlObserver is unavailable
+    const cmdOnlySignals = {
+        proxy(iface) {
+            if (iface === 'org.genivi.am.commandinterface.CommandControl') return Promise.resolve({ iface });
+            return Promise.reject(new Error('no SOME/IP config for ' + iface));
+        },
+        call(p, method) {
+            if (method === 'getListMainSinks') return Promise.resolve({ amError: 0, listMainSinks: [{ sinkID: 1, name: 'MainSink', volume: 25, availability: 'A_AVAILABLE' }] });
+            if (method === 'getListMainSources') return Promise.resolve({ amError: 0, listMainSources: [] });
+            return Promise.resolve({ amError: 0, listConnections: [] });
+        }
+    };
+    const routeDegraded = new OverlayRoute({ signals: cmdOnlySignals, log: { info() {}, warn() {} } });
+    const degraded = await routeDegraded.inspectAll();
+    assert.equal(degraded.available, true);
+    assert.equal(degraded.routing.available, false);
+    assert.equal(degraded.routing.ramSourcesFound.length, 0);
+    assert.ok(degraded.routing.errors.length === 1);
+});
+
+test('v0.5.10 ram_avb_test parses all 9 PCM lifecycle events, per-endpoint volume counters, and AM routing availability', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'asd20d-pcm-telemetry-'));
+    try {
+        const logDir = path.join(tmpRoot, 'run');
+        fs.mkdirSync(logDir, { recursive: true });
+        const lines = [
+            'asd20d-engine: PCM_SOURCE_CREATED mode=3',
+            'asd20d-engine: PCM_ENDPOINT_OPENED mode=3 endpoint=RAM_GW_Out_1 dev=avb:RAM_GW_Out_1',
+            'asd20d-engine: PCM_FORMAT_NEGOTIATED mode=3 endpoint=RAM_GW_Out_1 rate=48000 channels=6 format=S16_LE buf_frames=3072 per_frames=1024 soft=0',
+            'asd20d-engine: PCM_WRITE_STARTED endpoint=RAM_GW_Out_1 rate=48000 channels=6 format=S16_LE frames_written=256 bytes_written=3072 write_errors=0 underruns=0',
+            'asd20d-engine: PCM_UNDERRUN endpoint=RAM_GW_Out_1 rate=48000 channels=6 format=S16_LE frames_written=256 bytes_written=3072 write_errors=0 underruns=1 source=writei err=-32',
+            'asd20d-engine: PCM_RECOVERED endpoint=RAM_GW_Out_1 rate=48000 channels=6 format=S16_LE frames_written=256 bytes_written=3072 write_errors=0 underruns=1 source=writei',
+            'asd20d-engine: PCM_WRITE_OK endpoint=RAM_GW_Out_1 rate=48000 channels=6 format=S16_LE frames_written=48000 bytes_written=576000 write_errors=0 underruns=1',
+            'asd20d-engine: PCM_WRITE_FAILED endpoint=RAM_GW_Out_1 rate=48000 channels=6 format=S16_LE frames_written=48000 bytes_written=576000 write_errors=1 underruns=1 source=writei err=-5 reason=EIO',
+            'asd20d-engine: PCM_CLOSED endpoint=RAM_GW_Out_1 rate=48000 channels=6 format=S16_LE frames_written=48000 bytes_written=576000 write_errors=1 underruns=1 failed=1'
+        ];
+        fs.writeFileSync(path.join(logDir, 'asd20d-engine.log'), lines.join('\n') + '\n');
+
+        const ramAvb = require(path.join(APP_DIR, 'ram_avb_test.js'));
+        const rep = ramAvb.runRamAvbTest({
+            root: tmpRoot,
+            am: {
+                available: true,
+                sinks: [{ sinkID: 1, name: 'MainSink', volume: 30, availability: 'A_AVAILABLE' }],
+                sources: [
+                    { sourceID: 1046, name: 'OAPGenericMedia', availability: 'A_AVAILABLE' },
+                    { sourceID: 287, name: 'CarLifeMedia', availability: 'A_UNAVAILABLE' }
+                ],
+                connections: [],
+                routing: {
+                    available: true,
+                    iface: 'org.genivi.am.routinginterface.RoutingControlObserver',
+                    domains: [{ name: 'DOMAIN_RAM', id: 1, found: true, amError: 0 }],
+                    sources: [
+                        { name: 'RAM_GW_1_SOURCE', id: 142, found: true, amError: 0 },
+                        { name: 'AVB_RAM_GW_1_SOURCE', id: 640, found: true, amError: 0 }
+                    ],
+                    sinks: [
+                        { name: 'InputA_Main', id: 129, found: true, amError: 0 },
+                        { name: 'MGU_GW_1_SINK', id: 393, found: true, amError: 0 }
+                    ],
+                    errors: []
+                },
+                errors: []
+            }
+        });
+
+        for (const ev of ramAvb.PCM_LOG_EVENTS) {
+            assert.equal(rep.pcmTelemetry.eventCounts[ev], 1, `expected count=1 for ${ev}`);
+        }
+        assert.equal(rep.pcmTelemetry.outputs.length, 1);
+        const out = rep.pcmTelemetry.outputs[0];
+        assert.equal(out.endpoint, 'RAM_GW_Out_1');
+        assert.equal(out.rate, 48000);
+        assert.equal(out.channels, 6);
+        assert.equal(out.format, 'S16_LE');
+        assert.equal(out.frames_written, 48000);
+        assert.equal(out.bytes_written, 576000);
+        assert.equal(out.write_errors, 1);
+        assert.equal(out.underruns, 1);
+
+        assert.equal(rep.amRoutingAvailability.commandControl.publicAvailableCount, 1);
+        assert.equal(rep.amRoutingAvailability.commandControl.publicUnavailableCount, 1);
+        assert.equal(rep.amRoutingAvailability.routingControlObserver.ramSources[0].id, 142);
+        assert.equal(rep.amRoutingAvailability.routingControlObserver.ramSinks[0].id, 129);
+        assert.ok(rep.logText.includes('=== PCM OUTPUT LIFECYCLE & VOLUME METRICS ==='));
+        assert.ok(rep.logText.includes('=== AUDIO MANAGER ROUTING AVAILABILITY (SEPARATE FROM AVB, READ-ONLY) ==='));
+        assert.ok(rep.logText.includes('[OK] PCM OUTPUT:'));
+        assert.ok(rep.logText.includes('[OK] AM ROUTING:'));
     } finally {
         fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

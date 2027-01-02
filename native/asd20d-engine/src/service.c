@@ -87,10 +87,26 @@ static unsigned g_active_pcm_channels = 1u;
 static unsigned g_active_pcm_rate = ASD20D_OVERLAY_RATE;
 static unsigned long g_active_pcm_buf = 0ul;
 static unsigned long g_active_pcm_per = 0ul;
+static char     g_active_pcm_dev[128];
 static snd_pcm_t *g_done_pcm = NULL;
 static int      g_done_failed = 0;
 static int      g_stop_req = 0;
 static uint8_t  g_active_mode = ASD_OUT_SMARTX_OVERLAY;
+
+typedef struct {
+    char     endpoint[128];
+    uint32_t rate;
+    uint32_t channels;
+    char     format[16];
+    uint64_t frames_written;
+    uint64_t bytes_written;
+    uint32_t write_errors;
+    uint32_t underruns;
+    uint8_t  mode;
+    uint8_t  valid;
+} PcmMetrics;
+
+static PcmMetrics g_last_pcm_metrics;
 
 static struct {
     int           busy;
@@ -100,6 +116,7 @@ static struct {
     unsigned      rate;
     unsigned long buf_frames;
     unsigned long per_frames;
+    char          device[128];
     int           err;
     double        next_try_s;
 } g_open;
@@ -330,6 +347,34 @@ static void log_pcm_err(const char *stage, const char *dev, unsigned ch, unsigne
     log_msg("ALSA", buf);
 }
 
+static const char *normalize_endpoint_name(const char *dev) {
+    if (!dev || !dev[0]) return "unknown";
+    const char *p = dev;
+    if (strncmp(p, "plug:", 5) == 0) p += 5;
+    if (strncmp(p, "smartx:", 7) == 0) p += 7;
+    else if (strncmp(p, "avb:", 4) == 0) p += 4;
+    return p[0] ? p : dev;
+}
+
+static void log_pcm_metrics_event(const char *event, const PcmMetrics *m, const char *extra) {
+    if (!event || !m) return;
+    char buf[384];
+    int n = snprintf(buf, sizeof(buf),
+                     "endpoint=%s rate=%u channels=%u format=%s frames_written=%llu bytes_written=%llu write_errors=%u underruns=%u",
+                     m->endpoint[0] ? m->endpoint : "unknown",
+                     (unsigned)m->rate,
+                     (unsigned)m->channels,
+                     m->format[0] ? m->format : "S16_LE",
+                     (unsigned long long)m->frames_written,
+                     (unsigned long long)m->bytes_written,
+                     (unsigned)m->write_errors,
+                     (unsigned)m->underruns);
+    if (extra && extra[0] && n > 0 && (size_t)n < sizeof(buf) - 2) {
+        snprintf(buf + n, sizeof(buf) - (size_t)n, " %s", extra);
+    }
+    log_msg(event, buf);
+}
+
 static uint8_t  g_last_open_fail_mode = 255u;
 static uint32_t g_open_fail_streak = 0u;
 
@@ -383,6 +428,8 @@ static void *opener_thread(void *arg) {
     unsigned win_rate = 0u;
     unsigned long win_buf = 0ul;
     unsigned long win_per = 0ul;
+    char win_dev[128];
+    win_dev[0] = '\0';
     int last_err = -ENODEV;
 
     for (int ci = 0; ci < nc && !pcm; ++ci) {
@@ -398,6 +445,12 @@ static void *opener_thread(void *arg) {
             }
             continue;
         }
+        {
+            char omsg[288];
+            snprintf(omsg, sizeof(omsg), "mode=%u endpoint=%s dev=%s",
+                     (unsigned)target_mode, normalize_endpoint_name(c->pcm), c->pcm);
+            log_msg("PCM_ENDPOINT_OPENED", omsg);
+        }
         int ok = 0;
         for (int sr = 0; sr <= 1 && !ok; ++sr) {
             for (int bi = 0; bi < 4 && !ok; ++bi) {
@@ -407,6 +460,12 @@ static void *opener_thread(void *arg) {
                     unsigned long bf = 0ul, pf = 0ul;
                     if (g_alsa.get_params) (void)g_alsa.get_params(cand_pcm, &bf, &pf);
                     if (g_alsa.prepare) (void)g_alsa.prepare(cand_pcm);
+                    char nmsg[320];
+                    snprintf(nmsg, sizeof(nmsg),
+                             "mode=%u endpoint=%s rate=%u channels=%u format=S16_LE buf_frames=%lu per_frames=%lu soft=%d",
+                             (unsigned)target_mode, normalize_endpoint_name(c->pcm),
+                             (unsigned)c->rate, (unsigned)c->channels, bf, pf, sr);
+                    log_msg("PCM_FORMAT_NEGOTIATED", nmsg);
                     char okmsg[288];
                     snprintf(okmsg, sizeof(okmsg), "dev=%s ch=%u rate=%u buf_f=%lu per_f=%lu soft=%d",
                              c->pcm, c->channels, c->rate, bf, pf, sr);
@@ -416,6 +475,7 @@ static void *opener_thread(void *arg) {
                     win_rate = c->rate;
                     win_buf = bf;
                     win_per = pf;
+                    snprintf(win_dev, sizeof(win_dev), "%s", c->pcm);
                     last_err = 0;
                     ok = 1;
                 } else {
@@ -462,6 +522,7 @@ static void *opener_thread(void *arg) {
     g_open.rate = win_rate;
     g_open.buf_frames = win_buf;
     g_open.per_frames = win_per;
+    snprintf(g_open.device, sizeof(g_open.device), "%s", win_dev);
     g_open.err = last_err;
     g_open.busy = 0;
     g_open.next_try_s = now_mono_s() + (pcm ? 0.5 : 2.0);
@@ -539,7 +600,7 @@ static void render_ping_block(int16_t *out, uint32_t frames, unsigned channels, 
 }
 
 static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, unsigned rate,
-                           unsigned long buf_frames, unsigned long per_frames) {
+                           unsigned long buf_frames, unsigned long per_frames, const char *dev) {
     AsdDsp dsp;
     asd_dsp_init(&dsp);
     int16_t out24[ASD20D_BLOCK_24K];
@@ -551,6 +612,15 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
     const double block_s = (double)block_frames / (double)(rate ? rate : ASD20D_OVERLAY_RATE);
 
     unsigned long rate_u = rate ? (unsigned long)rate : (unsigned long)ASD20D_OVERLAY_RATE;
+    PcmMetrics met;
+    memset(&met, 0, sizeof(met));
+    snprintf(met.endpoint, sizeof(met.endpoint), "%s", normalize_endpoint_name(dev));
+    met.rate = (uint32_t)rate_u;
+    met.channels = (uint32_t)ch;
+    snprintf(met.format, sizeof(met.format), "S16_LE");
+    met.mode = pcm_mode;
+    met.valid = 1u;
+
     unsigned long target_fill;
     if (per_frames > 0) {
         if (rate_u <= 24000ul) {
@@ -580,6 +650,7 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
     double wake_started_s = now_mono_s();
     double fade_out_s = 0.0;
     int started_logged = 0;
+    int write_started_logged = 0;
     int start_err_logged = 0;
     double pace_wait_since = 0.0;
     int pace_wait_logged = 0;
@@ -601,14 +672,22 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
             pcm_state = g_alsa.state ? g_alsa.state(pcm) : 3;
             if (pcm_state == 4 /* SND_PCM_STATE_XRUN */) {
                 __atomic_add_fetch(&g_stat.underruns, 1, __ATOMIC_RELAXED);
+                met.underruns++;
+                log_pcm_metrics_event("PCM_UNDERRUN", &met, "source=state err=-32");
                 int rr = g_alsa.prepare
                     ? g_alsa.prepare(pcm)
                     : g_alsa.recover(pcm, -EPIPE, 1);
                 if (rr < 0) {
+                    char ex[160];
+                    met.write_errors++;
+                    snprintf(ex, sizeof(ex), "source=state err=%d reason=%s",
+                             rr, g_alsa.strerror ? g_alsa.strerror(rr) : "?");
+                    log_pcm_metrics_event("PCM_WRITE_FAILED", &met, ex);
                     log_msg("ALSA state/recover failed", g_alsa.strerror(rr));
                     failed = 1;
                     break;
                 }
+                log_pcm_metrics_event("PCM_RECOVERED", &met, "source=state");
                 pcm_state = 2; /* PREPARED */
             }
 
@@ -619,15 +698,25 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
                 if (dr == 0 && d >= 0) {
                     pending = d;
                 } else if (dr == -EPIPE || dr == -ESTRPIPE) {
+                    char uex[96];
                     __atomic_add_fetch(&g_stat.underruns, 1, __ATOMIC_RELAXED);
+                    met.underruns++;
+                    snprintf(uex, sizeof(uex), "source=delay err=%d", dr);
+                    log_pcm_metrics_event("PCM_UNDERRUN", &met, uex);
                     int rr = (g_alsa.prepare && dr == -EPIPE)
                         ? g_alsa.prepare(pcm)
                         : g_alsa.recover(pcm, dr, 1);
                     if (rr < 0) {
+                        char ex[160];
+                        met.write_errors++;
+                        snprintf(ex, sizeof(ex), "source=delay err=%d reason=%s",
+                                 rr, g_alsa.strerror ? g_alsa.strerror(rr) : "?");
+                        log_pcm_metrics_event("PCM_WRITE_FAILED", &met, ex);
                         log_msg("ALSA delay/recover failed", g_alsa.strerror(rr));
                         failed = 1;
                         break;
                     }
+                    log_pcm_metrics_event("PCM_RECOVERED", &met, "source=delay");
                     pending = 0;
                     pcm_state = 2; /* PREPARED */
                 }
@@ -658,6 +747,9 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
                          per_frames, period_ms,
                          __atomic_load_n(&g_stat.underruns, __ATOMIC_RELAXED));
                 log_msg("LATENCY_ALSA_QUEUE", lm);
+                if (met.frames_written > 0ull) {
+                    log_pcm_metrics_event("PCM_WRITE_OK", &met, NULL);
+                }
                 next_latency_log_s = latency_now_s + 2.0;
             }
 
@@ -797,6 +889,12 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
             long w = g_alsa.writei(pcm, ptr, block_frames - off);
             if (w > 0) {
                 off += (unsigned long)w;
+                met.frames_written += (uint64_t)w;
+                met.bytes_written = met.frames_written * (uint64_t)ch * 2ull;
+                if (!write_started_logged) {
+                    log_pcm_metrics_event("PCM_WRITE_STARTED", &met, NULL);
+                    write_started_logged = 1;
+                }
                 pace_wait_since = 0.0;
                 pace_wait_logged = 0;
                 pthread_mutex_lock(&g_mu);
@@ -807,19 +905,43 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
             if (w == -EAGAIN) {
                 if (__atomic_load_n(&g_stop_req, __ATOMIC_RELAXED)) break;
                 sleep_ms(2);
-                if (++retries > 100) { failed = 1; break; }
+                if (++retries > 100) {
+                    met.write_errors++;
+                    log_pcm_metrics_event("PCM_WRITE_FAILED", &met, "source=timeout err=-11 reason=eagain_limit");
+                    failed = 1;
+                    break;
+                }
                 continue;
             }
             if (w == -EPIPE) {
                 __atomic_add_fetch(&g_stat.underruns, 1, __ATOMIC_RELAXED);
+                met.underruns++;
+                log_pcm_metrics_event("PCM_UNDERRUN", &met, "source=writei err=-32");
+            } else {
+                char ex[160];
+                met.write_errors++;
+                snprintf(ex, sizeof(ex), "source=writei err=%ld reason=%s",
+                         w, g_alsa.strerror ? g_alsa.strerror((int)w) : "?");
+                log_pcm_metrics_event("PCM_WRITE_FAILED", &met, ex);
             }
             int rec = g_alsa.recover(pcm, (int)w, 1);
             if (rec < 0) {
+                char ex[160];
+                met.write_errors++;
+                snprintf(ex, sizeof(ex), "source=recover err=%d reason=%s",
+                         rec, g_alsa.strerror ? g_alsa.strerror(rec) : "?");
+                log_pcm_metrics_event("PCM_WRITE_FAILED", &met, ex);
                 log_msg("ALSA write/recover failed", g_alsa.strerror(rec));
                 failed = 1;
                 break;
             }
-            if (++retries > 10) { failed = 1; break; }
+            log_pcm_metrics_event("PCM_RECOVERED", &met, "source=writei");
+            if (++retries > 10) {
+                met.write_errors++;
+                log_pcm_metrics_event("PCM_WRITE_FAILED", &met, "source=timeout err=-5 reason=recover_limit");
+                failed = 1;
+                break;
+            }
         }
         if (failed) break;
         if (!stopping && pcm_state == 2 && !started_logged && g_alsa.state && g_alsa.state(pcm) == 3) {
@@ -830,6 +952,10 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
             started_logged = 1;
         }
     }
+
+    pthread_mutex_lock(&g_mu);
+    g_last_pcm_metrics = met;
+    pthread_mutex_unlock(&g_mu);
 
     if (rt) {
         memset(&sp, 0, sizeof(sp));
@@ -842,6 +968,7 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
 static void *writer_thread(void *arg) {
     (void)arg;
     for (;;) {
+        char dev[128];
         pthread_mutex_lock(&g_mu);
         while (!g_active_pcm) pthread_cond_wait(&g_cv, &g_mu);
         snd_pcm_t *pcm = g_active_pcm;
@@ -850,9 +977,10 @@ static void *writer_thread(void *arg) {
         unsigned rate = g_active_pcm_rate;
         unsigned long bf = g_active_pcm_buf;
         unsigned long pf = g_active_pcm_per;
+        snprintf(dev, sizeof(dev), "%s", g_active_pcm_dev);
         pthread_mutex_unlock(&g_mu);
 
-        int failed = run_alsa_stream(pcm, mode, ch, rate, bf, pf);
+        int failed = run_alsa_stream(pcm, mode, ch, rate, bf, pf, dev);
 
         pthread_mutex_lock(&g_mu);
         g_active_pcm = NULL;
@@ -2064,6 +2192,13 @@ int main(int argc, char **argv) {
         }
 
         static double mode5_want_since = 0.0;
+        static int mode5_sess_active = 0;
+        static int mode5_write_started = 0;
+        static int mode5_err_prev = 0;
+        static uint32_t mode5_start_blocks = 0u;
+        static uint32_t mode5_last_blocks = 0u;
+        static double mode5_last_log_s = 0.0;
+        static PcmMetrics mode5_metrics;
         if (mode == ASD_OUT_SMARTX_PLUGIN && want_on) {
             if (mode5_want_since == 0.0) mode5_want_since = now;
         } else {
@@ -2071,8 +2206,9 @@ int main(int argc, char **argv) {
         }
 
         int plugin_live = 0;
+        AsdSmartxStat pst_chk;
+        memset(&pst_chk, 0, sizeof(pst_chk));
         if (mode == ASD_OUT_SMARTX_PLUGIN && g_smartx_shm) {
-            AsdSmartxStat pst_chk;
             if (asd_shm_read_stat(g_smartx_shm, &pst_chk) && pst_chk.plugin_mono_ns > 0ull) {
                 uint64_t now_ns = now_mono_ns();
                 uint64_t age_ns = (now_ns >= pst_chk.plugin_mono_ns) ? (now_ns - pst_chk.plugin_mono_ns) : 0ull;
@@ -2080,6 +2216,70 @@ int main(int argc, char **argv) {
                     plugin_live = 1;
                 }
             }
+        }
+
+        if (mode == ASD_OUT_SMARTX_PLUGIN && want_on && plugin_live) {
+            if (!mode5_sess_active) {
+                memset(&mode5_metrics, 0, sizeof(mode5_metrics));
+                snprintf(mode5_metrics.endpoint, sizeof(mode5_metrics.endpoint),
+                         "SMARTX_PLUGIN:%s",
+                         pst_chk.instance_name[0] ? pst_chk.instance_name : "BRZ_2");
+                mode5_metrics.rate = pst_chk.sample_rate;
+                mode5_metrics.channels = pst_chk.channels;
+                snprintf(mode5_metrics.format, sizeof(mode5_metrics.format), "F32_PLANAR");
+                mode5_metrics.mode = ASD_OUT_SMARTX_PLUGIN;
+                mode5_metrics.valid = 1u;
+                mode5_start_blocks = pst_chk.mixed_blocks;
+                mode5_last_blocks = 0u;
+                mode5_last_log_s = now;
+                mode5_write_started = 0;
+                mode5_err_prev = 0;
+                mode5_sess_active = 1;
+                {
+                    char cmsg[256];
+                    snprintf(cmsg, sizeof(cmsg), "mode=5 endpoint=%s", mode5_metrics.endpoint);
+                    log_msg("PCM_SOURCE_CREATED", cmsg);
+                    log_msg("PCM_ENDPOINT_OPENED", cmsg);
+                    snprintf(cmsg, sizeof(cmsg),
+                             "mode=5 endpoint=%s rate=%u channels=%u format=F32_PLANAR buf_frames=%u per_frames=%u soft=0",
+                             mode5_metrics.endpoint,
+                             (unsigned)pst_chk.sample_rate,
+                             (unsigned)pst_chk.channels,
+                             (unsigned)pst_chk.frame_length,
+                             (unsigned)pst_chk.frame_length);
+                    log_msg("PCM_FORMAT_NEGOTIATED", cmsg);
+                }
+            }
+            if (pst_chk.sample_rate > 0u) mode5_metrics.rate = pst_chk.sample_rate;
+            if (pst_chk.channels > 0u) mode5_metrics.channels = pst_chk.channels;
+            uint32_t delta = (pst_chk.mixed_blocks >= mode5_start_blocks)
+                ? (pst_chk.mixed_blocks - mode5_start_blocks)
+                : 0u;
+            mode5_metrics.frames_written = (uint64_t)delta * (uint64_t)pst_chk.frame_length;
+            mode5_metrics.bytes_written = mode5_metrics.frames_written * (uint64_t)mode5_metrics.channels * 4ull;
+            int err_now = (pst_chk.diag_flags & (ASD_SHM_DIAG_ORIG_ERR | ASD_SHM_DIAG_NO_STREAMS)) ? 1 : 0;
+            if (err_now && !mode5_err_prev) {
+                char ex[96];
+                mode5_metrics.write_errors++;
+                snprintf(ex, sizeof(ex), "source=plugin_shm diag=0x%x rc=%u",
+                         (unsigned)pst_chk.diag_flags, (unsigned)pst_chk.last_orig_rc);
+                log_pcm_metrics_event("PCM_WRITE_FAILED", &mode5_metrics, ex);
+            }
+            mode5_err_prev = err_now;
+            if (delta > 0u && !mode5_write_started) {
+                mode5_write_started = 1;
+                log_pcm_metrics_event("PCM_WRITE_STARTED", &mode5_metrics, NULL);
+            }
+            if ((now - mode5_last_log_s) >= 2.0 && delta > mode5_last_blocks) {
+                mode5_last_blocks = delta;
+                mode5_last_log_s = now;
+                log_pcm_metrics_event("PCM_WRITE_OK", &mode5_metrics, NULL);
+            }
+        } else if (mode5_sess_active) {
+            log_pcm_metrics_event("PCM_CLOSED", &mode5_metrics, "failed=0");
+            mode5_sess_active = 0;
+            mode5_write_started = 0;
+            mode5_err_prev = 0;
         }
 
         /* ---- ALSA backends: mode 0 (24k overlay), 2 (SmartX 5.1/8ch), 3 (AVB GW5 5.1), 4 (Navi 24k) ---- */
@@ -2098,6 +2298,9 @@ int main(int argc, char **argv) {
         pthread_mutex_unlock(&g_mu);
         int want_alsa = (have_alsa && want_on && mode_is_alsa) || want_mode5_wake;
         snd_pcm_t *to_close = NULL;
+        PcmMetrics close_metrics;
+        memset(&close_metrics, 0, sizeof(close_metrics));
+        int close_failed = 0;
         int spawn_open = 0;
         uint8_t spawn_mode = mode;
 
@@ -2105,6 +2308,11 @@ int main(int argc, char **argv) {
         if (g_done_pcm) {
             to_close = g_done_pcm;
             g_done_pcm = NULL;
+            close_failed = g_done_failed;
+            if (g_last_pcm_metrics.valid) {
+                close_metrics = g_last_pcm_metrics;
+                g_last_pcm_metrics.valid = 0u;
+            }
             if (g_done_failed) g_open.next_try_s = now + 1.0;
         }
         if (g_open.got && !g_active_pcm && !g_done_pcm) {
@@ -2115,11 +2323,19 @@ int main(int argc, char **argv) {
                 g_active_pcm_rate = g_open.rate;
                 g_active_pcm_buf = g_open.buf_frames;
                 g_active_pcm_per = g_open.per_frames;
+                snprintf(g_active_pcm_dev, sizeof(g_active_pcm_dev), "%s", g_open.device);
                 g_open.got = NULL;
                 __atomic_store_n(&g_stop_req, 0, __ATOMIC_RELAXED);
                 pthread_cond_signal(&g_cv);
             } else if (!to_close) {
                 to_close = g_open.got;
+                snprintf(close_metrics.endpoint, sizeof(close_metrics.endpoint), "%s",
+                         normalize_endpoint_name(g_open.device));
+                close_metrics.rate = (uint32_t)g_open.rate;
+                close_metrics.channels = (uint32_t)g_open.channels;
+                snprintf(close_metrics.format, sizeof(close_metrics.format), "S16_LE");
+                close_metrics.mode = g_open.mode;
+                close_metrics.valid = 1u;
                 g_open.got = NULL;
             }
         }
@@ -2138,12 +2354,18 @@ int main(int argc, char **argv) {
         pthread_mutex_unlock(&g_mu);
 
         if (to_close) {
+            char cex[32];
             g_alsa.drop(to_close);
             g_alsa.close(to_close);
+            snprintf(cex, sizeof(cex), "failed=%d", close_failed);
+            log_pcm_metrics_event("PCM_CLOSED", &close_metrics, cex);
             log_msg("SmartX PCM closed", NULL);
         }
         if (spawn_open) {
+            char smsg[48];
             pthread_t ot;
+            snprintf(smsg, sizeof(smsg), "mode=%u", (unsigned)spawn_mode);
+            log_msg("PCM_SOURCE_CREATED", smsg);
             if (pthread_create(&ot, NULL, opener_thread, (void *)(uintptr_t)spawn_mode) == 0) {
                 pthread_detach(ot);
             } else {

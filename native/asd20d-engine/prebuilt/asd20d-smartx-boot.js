@@ -25,7 +25,7 @@ var crypto = require('crypto');
 var fs = require('fs');
 var path = require('path');
 
-var VERSION = '0.5.9';
+var VERSION = '0.5.10';
 
 var SHM_SIZE = 256;
 var SHM_MAGIC = 0x58534441; // "ADSX" LE

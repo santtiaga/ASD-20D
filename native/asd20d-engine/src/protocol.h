@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-#define ASD20D_VERSION "0.5.9"
+#define ASD20D_VERSION "0.5.10"
 #define ASD20D_SOCKET_PATH "/run/asd20d/engine.sock"
 #define ASD20D_CTRL_DIR "/run/asd20d-ctrl"
 #define ASD20D_RESTORE_REQ_PATH "/run/asd20d-ctrl/restore-request"

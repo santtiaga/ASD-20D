@@ -79,6 +79,7 @@ typedef struct AsdParams {
     uint8_t logic7_matrix;    /* 0=plain stereo, 1=Logic 7 difference steering */
     uint8_t auto_drive_mode;  /* 0=manual, 1=scale by BMW drive mode */
     uint8_t straight_pipe;    /* 0=stock DPF+muffler, 1=downpipe DPF OFF + straight pipe */
+    uint8_t anc_mode;         /* 0=ASD synth, 1=B47 anti-phase idle ANC test */
     uint8_t on;
 } AsdParams;
 
@@ -161,6 +162,11 @@ typedef struct AsdDsp {
     AsdBiquad    b01_hp_bp;
     AsdBiquad    bv45_lp_bp;
     AsdBiquad    owl_bp;
+    /* B47D20 anti-phase idle ANC filters */
+    AsdBiquad    anc_low_hpf;
+    AsdBiquad    anc_low_lpf;
+    AsdBiquad    anc_clat_bp1;
+    AsdBiquad    anc_clat_bp2;
     /* Quadrature all-pass decorrelators for Logic 7 rear steering */
     AsdAllpass   ap_l1, ap_l2;
     AsdAllpass   ap_r1, ap_r2;

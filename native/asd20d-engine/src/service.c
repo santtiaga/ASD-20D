@@ -287,6 +287,7 @@ static void apply_ask_to_dsp(AsdDsp *dsp, const AsdAsk *a, uint32_t flags) {
     p.logic7_matrix = (a->flags2 & ASD_FLAG2_LOGIC7) ? 1u : 0u;
     p.auto_drive_mode = (a->flags2 & ASD_FLAG2_AUTO_MODE) ? 1u : 0u;
     p.straight_pipe = (a->flags2 & ASD_FLAG2_STRAIGHT_PIPE) ? 1u : 0u;
+    p.anc_mode = (a->flags2 & ASD_FLAG2_ANC_TEST) ? 1u : 0u;
     p.on = a->on ? 1u : 0u;
     asd_dsp_set_params(dsp, &p);
 
@@ -2015,6 +2016,7 @@ int main(int argc, char **argv) {
     int last_logged_on = -1;
     int last_logged_mode = -1;
     int last_logged_ping = -1;
+    int last_logged_anc = -1;
     uint32_t cp_flags_pending = 0;
     AsdAsk cp_ask_shadow;
     memset(&cp_ask_shadow, 0, sizeof(cp_ask_shadow));
@@ -2051,6 +2053,7 @@ int main(int argc, char **argv) {
                 last_logged_on = -1;
                 last_logged_mode = -1;
                 last_logged_ping = -1;
+                last_logged_anc = -1;
                 log_msg("client connected", NULL);
                 pthread_mutex_lock(&g_mu);
                 g_ask.on = 0;
@@ -2139,16 +2142,19 @@ int main(int argc, char **argv) {
             }
 
             int ping_val = (int)rx.ping_ch;
+            int anc_val = (rx.flags2 & ASD_FLAG2_ANC_TEST) ? 1 : 0;
             if ((int)rx.on != last_logged_on ||
                 (int)rx.output_mode != last_logged_mode ||
-                ping_val != last_logged_ping) {
+                ping_val != last_logged_ping ||
+                anc_val != last_logged_anc) {
                 last_logged_on = (int)rx.on;
                 last_logged_mode = (int)rx.output_mode;
                 last_logged_ping = ping_val;
+                last_logged_anc = anc_val;
                 char smsg[96];
-                snprintf(smsg, sizeof(smsg), "on=%u mode=%u ping=%u vol=%u",
+                snprintf(smsg, sizeof(smsg), "on=%u mode=%u ping=%u anc=%u vol=%u",
                          (unsigned)rx.on, (unsigned)rx.output_mode,
-                         (unsigned)rx.ping_ch, (unsigned)rx.volume);
+                         (unsigned)rx.ping_ch, (unsigned)anc_val, (unsigned)rx.volume);
                 log_msg("ask", smsg);
             }
 

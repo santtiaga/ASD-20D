@@ -69,14 +69,15 @@ function renderSoundTab(cv, t, vm, actions) {
     var p = MGU22.LAYOUT.panel;
     var innerX = p.x + p.padX;
     var eng = vm.engine;
-    var active = vm.soundOn || vm.demoActive;
+    var active = vm.soundOn || vm.demoActive || vm.ancActive;
 
     // Row 1: Status pills (Engine state + Drive Mode + Shift-Cut indicator)
     var stLabel = vm.muteReason ? ('MUTED: ' + vm.muteReason)
         : vm.demoActive ? 'DEMO 8s'
+        : vm.ancActive ? 'ANC B47 -180°'
         : (eng ? (eng.state.toUpperCase() + ' · ' + OUTPUT_SHORT[vm.outputMode]) : (vm.engineConnected ? 'LINKED' : 'ENGINE OFFLINE'));
     var stKind = vm.muteReason ? 'warning'
-        : (vm.demoActive ? 'accent'
+        : ((vm.demoActive || vm.ancActive) ? 'accent'
         : (eng && eng.state === 'running' ? 'live' : (vm.engineConnected ? 'accent' : 'error')));
 
     MGU22.drawStatusPill(cv, t, innerX, 114, 388, stLabel, stKind, vm.muteReason ? 'warning' : 'fan_filled');
@@ -97,8 +98,8 @@ function renderSoundTab(cv, t, vm, actions) {
         MGU22.drawStatusPill(cv, t, innerX + 630, 114, 190, vm.logic7 ? 'LOGIC 7' : 'STEREO', 'accent', 'sync');
     }
     MGU22.drawStatusPill(cv, t, innerX + 836, 114, 428,
-        'PRESET: ' + vm.presetName.toUpperCase() + (vm.straightPipe ? ' · DPF OFF' : ''),
-        active ? (vm.straightPipe ? 'warning' : 'live') : 'info', 'air_dist');
+        vm.ancActive ? 'ANC: B47 IDLE ANTI-PHASE' : ('PRESET: ' + vm.presetName.toUpperCase() + (vm.straightPipe ? ' · DPF OFF' : '')),
+        vm.ancActive ? 'accent' : (active ? (vm.straightPipe ? 'warning' : 'live') : 'info'), vm.ancActive ? 'sync' : 'air_dist');
 
     // Row 2: 4 MGU22 glass metric cards
     var cardW = 304;
@@ -195,21 +196,22 @@ function renderSoundTab(cv, t, vm, actions) {
     var bw = 300;
     var bg = 21;
     var by = 338;
-    var bodyLbl = vm.straightPipe ? 'Sub Body 32-175 Hz' : 'Sub Body 34-205 Hz';
-    var rdLbl = vm.straightPipe ? 'Rear Doors 95-345 Hz' : 'Rear Doors 105-330 Hz';
-    var exhLbl = vm.straightPipe ? 'Pipe Exhaust 165-920 Hz' : 'Roof Exhaust 185-840 Hz';
+    var bodyLbl = vm.ancActive ? 'ANC Tractor 2x-16x' : (vm.straightPipe ? 'Sub Body 32-175 Hz' : 'Sub Body 34-205 Hz');
+    var rdLbl = vm.ancActive ? 'ANC Front Stage' : (vm.straightPipe ? 'Rear Doors 95-345 Hz' : 'Rear Doors 105-330 Hz');
+    var exhLbl = vm.ancActive ? 'ANC Injector 0.9-2.6k' : (vm.straightPipe ? 'Pipe Exhaust 165-920 Hz' : 'Roof Exhaust 185-840 Hz');
+    var tbLbl = vm.ancActive ? 'Phase: -180° Open-Loop' : 'R-Turbo B01+BV45';
     drawLevelBar(cv, t, innerX + 0 * (bw + bg), by, bw, 10, bodyLbl, eng ? eng.band1Pct : 0, t.accent);
     drawLevelBar(cv, t, innerX + 1 * (bw + bg), by, bw, 10, rdLbl, eng ? eng.rearPct : 0, '#6ad97d');
     drawLevelBar(cv, t, innerX + 2 * (bw + bg), by, bw, 10, exhLbl, eng ? eng.band2Pct : 0, t.hot);
-    drawLevelBar(cv, t, innerX + 3 * (bw + bg), by, bw, 10, 'R-Turbo B01+BV45', eng ? eng.turboPct : 0, t.warn);
+    drawLevelBar(cv, t, innerX + 3 * (bw + bg), by, bw, 10, tbLbl, eng ? eng.turboPct : 0, t.warn);
 
-    // Hairline + 4 Native MGU22 Chrome Trapezoid Buttons (243x87 px)
+    // Hairline + 5 Native MGU22 Chrome Trapezoid Buttons (224x80 px)
     cv.fillRect(innerX, 366, p.w - p.padX * 2, 1, rgba(MGU22.SEMANTIC.drawerE1, 0.42));
-    var tileScale = 1.5;
+    var tileScale = 1.38;
     var tileW = Math.round(162 * tileScale);
-    var tileGap = 40;
+    var tileGap = 24;
     var tileY = 386;
-    var startX = p.x + Math.round((p.w - (4 * tileW + 3 * tileGap)) / 2);
+    var startX = p.x + Math.round((p.w - (5 * tileW + 4 * tileGap)) / 2);
 
     MGU22.drawClimateChromeTile(cv, t, startX + 0 * (tileW + tileGap), tileY,
         'fan_filled', vm.soundOn ? 'SOUND ON' : 'SOUND OFF', '', vm.soundOn, t.ok,
@@ -221,6 +223,9 @@ function renderSoundTab(cv, t, vm, actions) {
         'auto', 'DEMO 8S', vm.demoActive ? 'RUNNING' : '', vm.demoActive, t.warn,
         { scale: tileScale, key: 'btn_demo', onClick: actions.runDemo });
     MGU22.drawClimateChromeTile(cv, t, startX + 3 * (tileW + tileGap), tileY,
+        'sync', 'ANC', vm.ancActive ? 'B47 -180°' : 'IDLE TEST', vm.ancActive, t.accent,
+        { scale: tileScale, key: 'btn_anc', onClick: actions.toggleAnc });
+    MGU22.drawClimateChromeTile(cv, t, startX + 4 * (tileW + tileGap), tileY,
         'sync', 'OUTPUT', OUTPUT_SHORT[vm.outputMode], false, t.accent,
         { scale: tileScale, key: 'btn_output', onClick: actions.cycleOutput });
 }

@@ -84,6 +84,7 @@ function createController(ctx, deps) {
 
     var page = 0;
     var soundOn = false;
+    var ancActive = false;
     var demoUntil = 0;
     var demoStartedAt = 0;
     var pingCh = 0;
@@ -350,7 +351,7 @@ function createController(ctx, deps) {
             parts.push('engineConnected: ' + engine.connected + ' err=' + (engine.lastError || ''));
             parts.push('routeState: ' + route.state + ' why=' + (route.why || ''));
             parts.push('activeSources: ' + (route.lastActiveOther || ''));
-            parts.push('soundOn: ' + soundOn + ' straightPipe: ' + boolSetting(settings, 'straight_pipe', false) + ' pingCh: ' + pingCh + '/' + maxPingCh() + ' vol: ' + numSetting(settings, 'volume', 55));
+            parts.push('soundOn: ' + soundOn + ' anc: ' + ancActive + ' straightPipe: ' + boolSetting(settings, 'straight_pipe', false) + ' pingCh: ' + pingCh + '/' + maxPingCh() + ' vol: ' + numSetting(settings, 'volume', 55));
             parts.push('engineStats: ' + (lastEngine ? JSON.stringify(lastEngine) : 'null'));
             parts.push('');
             parts.push('=== SMARTX PLUGIN & BOOT STATUS (/run/asd20d-smartx/status.json) ===');
@@ -426,9 +427,10 @@ function createController(ctx, deps) {
         if (boolSetting(settings, 'logic7_matrix', true)) f2 |= clientMod.FLAG2_LOGIC7;
         if (boolSetting(settings, 'auto_drive_mode', true)) f2 |= clientMod.FLAG2_AUTO_MODE;
         if (boolSetting(settings, 'straight_pipe', false)) f2 |= clientMod.FLAG2_STRAIGHT_PIPE;
+        if (ancActive) f2 |= clientMod.FLAG2_ANC_TEST;
 
-        var muteReason = (demo || pingCh > 0) ? '' : isMutedByCar();
-        var wantOn = (soundOn || demo || pingCh > 0) && !muteReason;
+        var muteReason = (demo || pingCh > 0 || ancActive) ? '' : isMutedByCar();
+        var wantOn = (soundOn || demo || ancActive || pingCh > 0) && !muteReason;
         if (activeOutputMode() === 5 && wantOn && (route.ownedId > 0 || route.state === 'reused')) {
             f2 |= clientMod.FLAG2_WAKE_OK;
         }
@@ -584,6 +586,7 @@ function createController(ctx, deps) {
             themeKey: resolvedThemeKey(),
             soundOn: soundOn,
             demoActive: demo,
+            ancActive: ancActive,
             muteReason: demo ? '' : isMutedByCar(),
             outputMode: activeOutputMode(),
             presetName: PRESET_NAMES[currentPreset()],
@@ -664,6 +667,7 @@ function createController(ctx, deps) {
         toggleSound: function () {
             soundOn = !soundOn;
             if (!soundOn) {
+                ancActive = false;
                 demoUntil = 0;
                 stopPing();
             }
@@ -677,11 +681,22 @@ function createController(ctx, deps) {
             return render();
         },
         runDemo: function () {
+            ancActive = false;
             stopPing();
             demoStartedAt = nowMs();
             demoUntil = demoStartedAt + 8000;
             if (route.state === 'refused') route.state = 'idle';
             pushTelemetry(clientMod.FRESH_BOTH, clientMod.FLAG2_PEDAL_FRESH | clientMod.FLAG2_BOOST_FRESH);
+            return render();
+        },
+        toggleAnc: function () {
+            ancActive = !ancActive;
+            if (ancActive) {
+                demoUntil = 0;
+                stopPing();
+                if (route.state === 'refused') route.state = 'idle';
+            }
+            pushTelemetry(0, 0);
             return render();
         },
         runChannelPing: function () {
@@ -690,6 +705,7 @@ function createController(ctx, deps) {
                 pushTelemetry(0, 0);
                 return render();
             }
+            ancActive = false;
             demoUntil = 0;
             if (route.state === 'refused') route.state = 'idle';
             pingCh = 1;
@@ -854,6 +870,7 @@ function createController(ctx, deps) {
             }
             restoreConfirmUntil = 0;
             soundOn = false;
+            ancActive = false;
             demoUntil = 0;
             stopPing();
             if (route && typeof route.disconnect === 'function') {
@@ -1087,7 +1104,7 @@ function createController(ctx, deps) {
                 restoreMsg = '';
             }
             refreshRestoreStatus(t);
-            if ((soundOn || t < demoUntil || pingCh > 0) && t - lastPromptCheckAt >= 1200) {
+            if ((soundOn || ancActive || t < demoUntil || pingCh > 0) && t - lastPromptCheckAt >= 1200) {
                 lastPromptCheckAt = t;
                 route.inspect().catch(function () {});
             }
@@ -1109,6 +1126,7 @@ function createController(ctx, deps) {
             tickTimer = null;
         }
         soundOn = false;
+        ancActive = false;
         demoUntil = 0;
         engine.send(buildAsk(0, 0.05, 0, 0, 0));
         engine.close();
@@ -1128,6 +1146,7 @@ function createController(ctx, deps) {
             return {
                 page: page,
                 soundOn: soundOn,
+                ancActive: ancActive,
                 pingCh: pingCh,
                 wifiActive: !!wifiServer.listening,
                 callActive: callActive,

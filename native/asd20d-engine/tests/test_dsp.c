@@ -641,6 +641,99 @@ static void test_b47_warm_preset(void) {
     }
 }
 
+static void test_anc_b47_antiphase_idle(void) {
+    AsdDsp dsp;
+    asd_dsp_init(&dsp);
+    AsdParams p = {0};
+    p.preset = ASD_PRESET_B47_WARM;
+    p.volume = 0.70f;
+    p.hump_gain = 1.0f;
+    p.high_gain = 1.0f;
+    p.spatial_rear_gain = 1.0f;
+    p.rear_door_gain = 0.75f;
+    p.turbo_right_gain = 0.35f;
+    p.high_attack_s = 0.30f;
+    p.high_release_s = 0.05f;
+    p.max_torque_nm = 528.0f;
+    p.logic7_matrix = 1u;
+    p.auto_drive_mode = 0u;
+    p.anc_mode = 1u;
+    p.on = 1u;
+    asd_dsp_set_params(&dsp, &p);
+
+    const float rpm = 780.0f;
+    const float f_crank = rpm / 60.0f; /* 13 Hz */
+    const double dph = (double)(rpm * (6.283185307179586f / (60.0f * (float)ASD20D_INTERNAL_RATE)));
+    int16_t s51[ASD20D_BLOCK_48K * 6u];
+    float mono[ASD20D_BLOCK_48K];
+
+    /* Warm up envelopes & filters at steady 780 RPM idle */
+    for (int b = 0; b < 60; ++b) {
+        asd_dsp_feed_ex(&dsp, rpm, 25.0f, 0.0f, 0.02f, 0.02f, ASD_FRESH_BOTH);
+        asd_dsp_feed_predictive(&dsp, 0.0f, 0.02f, 0.05f, 0, ASD_MODE_COMFORT, 3u,
+                                ASD_FLAG2_PEDAL_FRESH | ASD_FLAG2_BOOST_FRESH);
+        asd_dsp_render_48k_stereo_s16(&dsp, (int16_t *)s51, ASD20D_BLOCK_48K);
+    }
+
+    /* Capture 18000 samples (0.375 s) of 5.1 & mono and check DFT orders + phase */
+    double c2 = 0.0, s2 = 0.0, c4 = 0.0, s4 = 0.0, c15 = 0.0, s15 = 0.0;
+    double corr4 = 0.0;
+    double lfe2 = 0.0, fc2 = 0.0, rl2 = 0.0, rr2 = 0.0;
+    double rl_rr_diff = 0.0;
+    int total_n = 0;
+    for (int b = 0; b < 64; ++b) {
+        double ph0 = dsp.crank_phase;
+        asd_dsp_feed_ex(&dsp, rpm, 25.0f, 0.0f, 0.02f, 0.02f, ASD_FRESH_BOTH);
+        asd_dsp_feed_predictive(&dsp, 0.0f, 0.02f, 0.05f, 0, ASD_MODE_COMFORT, 3u,
+                                ASD_FLAG2_PEDAL_FRESH | ASD_FLAG2_BOOST_FRESH);
+        asd_dsp_render_48k_51_s16(&dsp, s51, ASD20D_BLOCK_48K);
+        for (uint32_t i = 0; i < ASD20D_BLOCK_48K; ++i) {
+            double fc = (double)s51[i * 6 + 2] / 32768.0;
+            double lfe = (double)s51[i * 6 + 3] / 32768.0;
+            double rl = (double)s51[i * 6 + 4] / 32768.0;
+            double rr = (double)s51[i * 6 + 5] / 32768.0;
+            double ph = ph0 + dph * (double)i;
+            double t = (double)total_n / (double)ASD20D_INTERNAL_RATE;
+            double a2  = 6.283185307179586 * (2.0 * f_crank) * t;
+            double a4  = 6.283185307179586 * (4.0 * f_crank) * t;
+            double a15 = 6.283185307179586 * (1.5 * f_crank) * t;
+            c2 += lfe * cos(a2);   s2 += lfe * sin(a2);
+            c4 += lfe * cos(a4);   s4 += lfe * sin(a4);
+            c15 += lfe * cos(a15); s15 += lfe * sin(a15);
+            corr4 += lfe * sin(ph * 4.0);
+            lfe2 += lfe * lfe; fc2 += fc * fc; rl2 += rl * rl; rr2 += rr * rr;
+            rl_rr_diff += fabs(rl - rr);
+            total_n++;
+        }
+    }
+    double m2 = sqrt(c2 * c2 + s2 * s2) * 2.0 / total_n;
+    double m4 = sqrt(c4 * c4 + s4 * s4) * 2.0 / total_n;
+    double m15 = sqrt(c15 * c15 + s15 * s15) * 2.0 / total_n;
+    double r_lfe = sqrt(lfe2 / total_n);
+    double r_fc = sqrt(fc2 / total_n);
+    double r_rl = sqrt(rl2 / total_n);
+    double r_rr = sqrt(rr2 / total_n);
+
+    CHECK(m4 > 0.02 && m2 > 0.01 && m4 > 3.0 * m15,
+          "ANC B47 firing orders dominate (4x=%.4f 2x=%.4f 1.5x=%.4f)", m4, m2, m15);
+    CHECK(corr4 < -0.5,
+          "ANC B47 4x phase inverted ~180 deg (corr4=%.3f < -0.5)", corr4);
+    CHECK(r_lfe > r_rl && r_fc > 0.01 && fabs(r_rl - r_rr) < 1e-4 && (rl_rr_diff / total_n) < 1e-4,
+          "ANC 5.1 front-coherent routing (LFE=%.4f FC=%.4f RL=%.4f RR=%.4f)", r_lfe, r_fc, r_rl, r_rr);
+
+    /* MHEV Segeln off silences ANC cleanly */
+    for (int b = 0; b < 180; ++b) {
+        asd_dsp_feed_ex(&dsp, 0.0f, 0.0f, 0.0f, 0.02f, 0.02f, ASD_FRESH_BOTH);
+        asd_dsp_feed_predictive(&dsp, 0.0f, 0.02f, 0.0f, 0, ASD_MODE_COMFORT, 1u,
+                                ASD_FLAG2_PEDAL_FRESH | ASD_FLAG2_BOOST_FRESH);
+        asd_dsp_render_48k(&dsp, mono, ASD20D_BLOCK_48K);
+    }
+    double e_off = 0.0;
+    for (uint32_t i = 0; i < ASD20D_BLOCK_48K; ++i) e_off += (double)mono[i] * mono[i];
+    double db_off = 20.0 * log10(sqrt(e_off / ASD20D_BLOCK_48K) + 1e-9);
+    CHECK(db_off < -60.0, "ANC MHEV off silent (%.1f dBFS < -60)", db_off);
+}
+
 int main(void) {
     test_math();
     test_harmonics_b57_deep();
@@ -650,6 +743,7 @@ int main(void) {
     test_spatial_stems_and_51();
     test_straight_pipe_and_clean_decay();
     test_b47_warm_preset();
+    test_anc_b47_antiphase_idle();
     test_mhev_stale_limiter_fuzz();
     test_cpu_bench();
     printf("\nSUMMARY: %s (%d failure(s))\n", g_failures ? "FAILED" : "ALL PASSED", g_failures);

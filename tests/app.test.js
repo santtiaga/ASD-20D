@@ -2372,6 +2372,75 @@ test('v0.5.10 ram_avb_test parses all 9 PCM lifecycle events, per-endpoint volum
     }
 });
 
+test('v0.5.11 ANC anti-phase button: FLAG2_ANC_TEST, toggleAnc mutual exclusion, and btn_anc next to btn_demo', () => {
+    assert.equal(client.FLAG2_ANC_TEST, 128);
+    const ancBuf = client.packAsk({ on: true, outputMode: 5, ancMode: true });
+    assert.equal((ancBuf.readUInt8(46) & client.FLAG2_ANC_TEST), 128);
+
+    const vals = { output_mode: 5, preset: 4, volume: 60 };
+    const sent = [];
+    const mainMod = require(path.join(APP_DIR, 'main.js'));
+    const ctrl = mainMod.createController(
+        {
+            settings: { get: (k) => vals[k], set: (k, v) => { vals[k] = v; } },
+            ui: { image() {} },
+            signals: {}
+        },
+        {
+            engine: { connected: true, lastError: '', start() {}, close() {}, send(a) { sent.push(a); } },
+            route: { ownedId: 0, state: 'idle', busy: false, connect() {}, disconnect() {} }
+        }
+    );
+
+    ctrl.actions.runDemo();
+    assert.equal(ctrl.buildViewModel().demoActive, true);
+    ctrl.actions.toggleAnc();
+    assert.equal(ctrl.buildViewModel().ancActive, true);
+    assert.equal(ctrl.buildViewModel().demoActive, false);
+    assert.equal(ctrl.getState().pingCh, 0);
+    const askOn = ctrl.buildAsk(0, 0.05, 0, 0, 0);
+    assert.equal(askOn.on, true);
+    assert.equal((askOn.flags2 & client.FLAG2_ANC_TEST), client.FLAG2_ANC_TEST);
+
+    // Ping cancels ANC
+    ctrl.actions.runChannelPing();
+    assert.equal(ctrl.getState().ancActive, false);
+    assert.equal(ctrl.getState().pingCh, 1);
+
+    // Toggling ANC cancels ping
+    ctrl.actions.toggleAnc();
+    assert.equal(ctrl.getState().ancActive, true);
+    assert.equal(ctrl.getState().pingCh, 0);
+
+    // Turning sound off clears ANC
+    ctrl.actions.toggleSound(); // false -> true
+    ctrl.actions.toggleSound(); // true -> false
+    assert.equal(ctrl.getState().ancActive, false);
+
+    // Tab 0 layout places btn_anc directly after btn_demo inside panel bounds
+    const uiMod = require(path.join(APP_DIR, 'ui_mgu22.js'));
+    const MGU22 = require(path.join(APP_DIR, 'mgu22_theme.js'));
+    const origTile = MGU22.drawClimateChromeTile;
+    const seenTiles = [];
+    MGU22.drawClimateChromeTile = function (cv, t, x, y, icon, title, sub, active, color, opts) {
+        seenTiles.push({ x, w: Math.round(162 * opts.scale), key: opts.key, title, sub });
+        return origTile.apply(this, arguments);
+    };
+    try {
+        const rec = new Recorder(1600, 520);
+        uiMod.render(rec, null, Object.assign({}, ctrl.buildViewModel(), { page: 0, ancActive: true }), ctrl.actions);
+        assert.equal(seenTiles.length, 5);
+        assert.deepEqual(seenTiles.map((ti) => ti.key), ['btn_toggle', 'btn_preset', 'btn_demo', 'btn_anc', 'btn_output']);
+        assert.equal(seenTiles[3].title, 'ANC');
+        assert.equal(seenTiles[3].sub, 'B47 -180°');
+        for (const ti of seenTiles) {
+            assert.ok(ti.x >= 256 && ti.x + ti.w <= 1576, `tile ${ti.key} out of panel bounds: ${ti.x}..${ti.x + ti.w}`);
+        }
+    } finally {
+        MGU22.drawClimateChromeTile = origTile;
+    }
+});
+
 test('strict Node 8 / ES2017 syntax audit for ALL apps/asd20d/*.js, tools/mgu-lowlat-patch.js, and asd20d-smartx-boot.js', () => {
     const targets = fs.readdirSync(APP_DIR).filter((f) => f.endsWith('.js')).map((f) => path.join(APP_DIR, f));
     targets.push(path.join(ROOT, 'tools', 'mgu-lowlat-patch.js'));

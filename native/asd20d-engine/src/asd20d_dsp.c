@@ -313,6 +313,7 @@ void asd_dsp_init(AsdDsp *st) {
     st->params.logic7_matrix = 1u;
     st->params.auto_drive_mode = 1u;
     st->params.straight_pipe = 0u;
+    st->params.anc_mode = 0u;
     st->params.on = 0;
 
     st->tel.pedal_pct = -1.0f;
@@ -360,6 +361,12 @@ void asd_dsp_init(AsdDsp *st) {
     bq_bpf(&st->bv45_lp_bp, 1400.0f, 6.5f);
     bq_bpf(&st->owl_bp, 950.0f, 7.5f);
 
+    /* B47D20 anti-phase idle ANC filters (tractor firing orders + injector/valvetrain clatter) */
+    bq_hpf(&st->anc_low_hpf, 22.0f, 0.7071f);
+    bq_lpf(&st->anc_low_lpf, 320.0f, 0.7071f);
+    bq_bpf(&st->anc_clat_bp1, 1450.0f, 1.6f);
+    bq_bpf(&st->anc_clat_bp2, 2350.0f, 2.0f);
+
     /* Quadrature all-pass decorrelation pair for Logic 7 surround steering */
     st->ap_l1.c =  0.72f;
     st->ap_l2.c =  0.25f;
@@ -382,6 +389,7 @@ void asd_dsp_set_params(AsdDsp *st, const AsdParams *p) {
     st->params.logic7_matrix = p->logic7_matrix ? 1u : 0u;
     st->params.auto_drive_mode = p->auto_drive_mode ? 1u : 0u;
     st->params.straight_pipe = p->straight_pipe ? 1u : 0u;
+    st->params.anc_mode = p->anc_mode ? 1u : 0u;
     st->params.on = p->on ? 1u : 0u;
 
     if (prev_preset != st->params.preset) {
@@ -674,6 +682,99 @@ static void render_block_internal(AsdDsp *st, float *mono_out, float *stereo_out
     float load_now = st->tel.load;
     float load_alpha = 1.0f - asd_exp(-block_dt / 0.012f);
     st->smooth_load += (load_now - st->smooth_load) * load_alpha;
+
+    /* Dedicated B47D20 open-loop anti-phase ANC test mode (idle & steady low-load RPM):
+     *   - Zero LFO/drift jitter: tightly phase-locked to live CDS RPM
+     *   - Zero Haas delay / Logic 7 decorrelation: coherent front-stage cancellation
+     *   - Inverted 4-cyl firing orders (2x..16x) + inverted pilot/main CR clatter band */
+    if (st->params.anc_mode) {
+        static const float kAncOrders[8]  = { 2.0f, 4.0f, 6.0f, 8.0f, 10.0f, 12.0f, 14.0f, 16.0f };
+        static const float kAncWeights[8] = { 0.55f, 1.00f, 0.62f, 0.42f, 0.26f, 0.18f, 0.12f, 0.08f };
+        float idle_weight = asd_clamp(1.0f - (st->smooth_load - 0.25f) * 1.6f, 0.25f, 1.0f)
+                          * asd_clamp(1.0f - (st->smooth_rpm - 2200.0f) / 1400.0f, 0.20f, 1.0f);
+        float clat_rpm_w = asd_clamp(1.0f - (st->smooth_rpm - 1600.0f) / 1000.0f, 0.0f, 1.0f);
+        float c_m = 1.0f - asd_exp(-ASD_INV_SR / (master_target > st->env_master ? 0.060f : 0.180f));
+        double dphase = (double)(st->smooth_rpm * (ASD_TWO_PI / (60.0f * ASD_SR)));
+
+        float peak = 0.0f;
+        float b1_sq = 0.0f, rd_sq = 0.0f, b2_sq = 0.0f;
+
+        for (uint32_t i = 0; i < frames; ++i) {
+            st->env_master += (master_target - st->env_master) * c_m;
+            float ph = (float)st->crank_phase;
+
+            /* 180 deg inverted B47D20 I4 firing orders (2x..16x) */
+            float ord_sum = 0.0f;
+            for (int k = 0; k < 8; ++k) {
+                ord_sum += kAncWeights[k] * asd_sin(ph * kAncOrders[k]);
+            }
+            float anc_raw = -ord_sum * 0.34f;
+            float anc_low = bq_step(&st->anc_low_lpf, bq_step(&st->anc_low_hpf, anc_raw));
+
+            /* 180 deg inverted common-rail pilot + main injector/valvetrain clatter */
+            float c_main = 0.5f + 0.5f * asd_cos(ph * 2.0f);
+            float p_main = c_main * c_main;
+            p_main *= p_main;
+            float c_pil = 0.5f + 0.5f * asd_cos(ph * 2.0f + 0.38f);
+            float p_pil = c_pil * c_pil;
+            p_pil *= p_pil;
+            float pulse = p_main + 0.45f * p_pil;
+            float pn = next_pink(st);
+            float anc_clat = -(0.60f * bq_step(&st->anc_clat_bp1, pn)
+                             + 0.40f * bq_step(&st->anc_clat_bp2, pn))
+                           * pulse * 0.32f * clat_rpm_w;
+
+            float m_g = st->env_master * st->params.volume * idle_weight;
+            float mix_2ch = soft_limit((anc_low * 0.85f + anc_clat * 0.55f) * m_g);
+
+            if (mono_out) {
+                mono_out[i] = mix_2ch;
+                float ab = asd_fabs(mix_2ch);
+                if (ab > peak) peak = ab;
+            }
+            if (stereo_out) {
+                stereo_out[i * 2u] = mix_2ch;
+                stereo_out[i * 2u + 1u] = mix_2ch;
+                float ab = asd_fabs(mix_2ch);
+                if (ab > peak) peak = ab;
+            }
+            if (s51_out) {
+                float fl = soft_limit((anc_low * 0.65f + anc_clat * 0.45f) * m_g);
+                float fc = soft_limit((anc_low * 0.45f + anc_clat * 0.75f) * m_g);
+                float lfe = soft_limit((anc_low * 0.92f) * m_g);
+                float rl = soft_limit((anc_low * 0.25f) * m_g);
+                uint32_t base = i * 6u;
+                s51_out[base + 0u] = f_to_s16(fl);
+                s51_out[base + 1u] = f_to_s16(fl);
+                s51_out[base + 2u] = f_to_s16(fc);
+                s51_out[base + 3u] = f_to_s16(lfe);
+                s51_out[base + 4u] = f_to_s16(rl);
+                s51_out[base + 5u] = f_to_s16(rl);
+                float ab = asd_fabs(lfe) > asd_fabs(fl) ? asd_fabs(lfe) : asd_fabs(fl);
+                if (asd_fabs(fc) > ab) ab = asd_fabs(fc);
+                if (ab > peak) peak = ab;
+            }
+
+            b1_sq += anc_low * anc_low;
+            float rd_v = anc_low * 0.65f;
+            rd_sq += rd_v * rd_v;
+            b2_sq += anc_clat * anc_clat;
+
+            st->crank_phase += dphase;
+            if (st->crank_phase >= ASD_FOUR_PI) st->crank_phase -= ASD_FOUR_PI;
+        }
+
+        st->last_peak = peak;
+        if (frames > 0) {
+            float inv_n = 1.0f / (float)frames;
+            st->last_b1_rms    = asd_clamp(asd_sqrt(b1_sq * inv_n), 0.0f, 1.0f);
+            st->last_rear_rms  = asd_clamp(asd_sqrt(rd_sq * inv_n), 0.0f, 1.0f);
+            st->last_b2_rms    = asd_clamp(asd_sqrt(b2_sq * inv_n), 0.0f, 1.0f);
+            st->last_turbo_rms = 0.0f;
+        }
+        asd_dsp_advance_stale(st, block_dt);
+        return;
+    }
 
     /* Smooth straight-pipe crossfade (prevents live toggle clicks) */
     float sp_target = st->params.straight_pipe ? 1.0f : 0.0f;

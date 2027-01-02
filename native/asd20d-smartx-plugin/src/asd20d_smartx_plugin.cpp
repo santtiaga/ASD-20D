@@ -565,6 +565,7 @@ public:
                 p.logic7_matrix = (ask.flags2 & ASD_FLAG2_LOGIC7) ? 1u : 0u;
                 p.auto_drive_mode = (ask.flags2 & ASD_FLAG2_AUTO_MODE) ? 1u : 0u;
                 p.straight_pipe = (ask.flags2 & ASD_FLAG2_STRAIGHT_PIPE) ? 1u : 0u;
+                p.anc_mode = (ask.flags2 & ASD_FLAG2_ANC_TEST) ? 1u : 0u;
                 p.on = (ask.on && ask.output_mode == ASD_OUT_SMARTX_PLUGIN) ? 1u : 0u;
                 if (p.on) {
                     g_tick.diagFlags |= ASD_SHM_DIAG_ASK_ON;

@@ -75,6 +75,7 @@ enum AsdDeltaPhase {
 #define ASD_FLAG2_STRAIGHT_PIPE 16u
 #define ASD_FLAG2_WAKE_OK       32u
 #define ASD_FLAG2_RESTORE_SYS   64u
+#define ASD_FLAG2_ANC_TEST      128u
 
 #define ASD_PEDAL_UNAVAIL 255u
 #define ASD_BOOST_UNAVAIL 255u

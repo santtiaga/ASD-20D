@@ -2138,13 +2138,13 @@ int main(int argc, char **argv) {
                 last_shm_hb_s = now_mono_s();
             }
 
-            int ping_active = (rx.ping_ch > 0u) ? 1 : 0;
+            int ping_val = (int)rx.ping_ch;
             if ((int)rx.on != last_logged_on ||
                 (int)rx.output_mode != last_logged_mode ||
-                ping_active != last_logged_ping) {
+                ping_val != last_logged_ping) {
                 last_logged_on = (int)rx.on;
                 last_logged_mode = (int)rx.output_mode;
-                last_logged_ping = ping_active;
+                last_logged_ping = ping_val;
                 char smsg[96];
                 snprintf(smsg, sizeof(smsg), "on=%u mode=%u ping=%u vol=%u",
                          (unsigned)rx.on, (unsigned)rx.output_mode,
@@ -2249,6 +2249,10 @@ int main(int argc, char **argv) {
                              (unsigned)pst_chk.frame_length);
                     log_msg("PCM_FORMAT_NEGOTIATED", cmsg);
                 }
+            }
+            if (pst_chk.instance_name[0]) {
+                snprintf(mode5_metrics.endpoint, sizeof(mode5_metrics.endpoint),
+                         "SMARTX_PLUGIN:%s", pst_chk.instance_name);
             }
             if (pst_chk.sample_rate > 0u) mode5_metrics.rate = pst_chk.sample_rate;
             if (pst_chk.channels > 0u) mode5_metrics.channels = pst_chk.channels;

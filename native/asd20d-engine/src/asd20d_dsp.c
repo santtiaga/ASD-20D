@@ -1274,20 +1274,31 @@ void asd_dsp_render_48k_dual_planar_f32(AsdDsp *st,
         uint32_t target = (uint32_t)(ping_ch - 1u);
 
         for (uint32_t i = 0; i < frames; ++i) {
+            /* 3 distinct pulses within 3.0 s: [0.00..0.45], [0.70..1.15], [1.40..1.85]
+             * (matches render_ping_block() in service.c; short gaps keep channel ID unmistakable). */
             float gate = 0.0f;
-            if (*ping_clock_s < 1.0) {
-                if (*ping_clock_s < 0.01) gate = (float)(*ping_clock_s / 0.01);
-                else if (*ping_clock_s > 0.99) gate = (float)((1.0 - *ping_clock_s) / 0.01);
+            double local = -1.0;
+            if (*ping_clock_s >= 0.00 && *ping_clock_s < 0.45) local = *ping_clock_s - 0.00;
+            else if (*ping_clock_s >= 0.70 && *ping_clock_s < 1.15) local = *ping_clock_s - 0.70;
+            else if (*ping_clock_s >= 1.40 && *ping_clock_s < 1.85) local = *ping_clock_s - 1.40;
+            if (local >= 0.0) {
+                if (local < 0.010) gate = (float)(local / 0.010);
+                else if (local > 0.430) gate = (float)((0.450 - local) / 0.020);
                 else gate = 1.0f;
             }
             float s = asd_sin((float)(*ping_phase)) * amp * gate;
             float sub = asd_sin((float)(*ping_sub_phase)) * amp * gate;
             float dual = sub * 0.65f + s * 0.35f;
+            float keepalive = asd_sin((float)(*ping_sub_phase)) * 0.00030f; /* -70.5 dBFS (~10 LSB S16_LE) */
+
+            /* Keep FL/FR continuously non-zero during 6ch Ping to avoid RAM/AVB silence-gate mute on Ch3..Ch6. */
+            if (buf6[0]) buf6[0][i] = keepalive;
+            if (buf6[1]) buf6[1][i] = keepalive;
 
             if (target < 6u && buf6[target]) {
                 float val6 = (ping_ch == 4u) ? dual : s;
-                buf6[target][i] = val6;
-                float ab6 = asd_fabs(val6);
+                buf6[target][i] += val6;
+                float ab6 = asd_fabs(buf6[target][i]);
                 if (ab6 > peak) peak = ab6;
             }
 

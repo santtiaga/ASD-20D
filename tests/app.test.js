@@ -895,19 +895,19 @@ test('wifi_log.js serves read-only HTML, bundle, engine.log, avb.txt, probe.json
     }
 });
 
-test('mgu-repo.json v0.5.10 schema: 1 integrity, app v0.5.10, engine v0.5.10, on-car oap-sdk build, and renderd tools', () => {
+test('mgu-repo.json v0.5.11 schema: 1 integrity, app v0.5.11, engine v0.5.11, on-car oap-sdk build, and renderd tools', () => {
     const repo = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
     const appJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
     assert.equal(repo.schema, 1);
-    assert.equal(appJson.version, '0.5.10');
-    assert.equal(appJson.requires['asd20d-engine'], '0.5.10');
+    assert.equal(appJson.version, '0.5.11');
+    assert.equal(appJson.requires['asd20d-engine'], '0.5.11');
     const engineComp = repo.components.find((c) => c.id === 'asd20d-engine');
     const appComp = repo.components.find((c) => c.id === 'asd20d');
     assert.ok(engineComp && appComp);
-    assert.equal(engineComp.version, '0.5.10');
+    assert.equal(engineComp.version, '0.5.11');
     assert.equal(engineComp.requires['mgu-deploy'], '0.7.0');
     assert.equal(appComp.requires['mgu-deploy'], '0.7.0');
-    assert.equal(appComp.requires['asd20d-engine'], '0.5.10');
+    assert.equal(appComp.requires['asd20d-engine'], '0.5.11');
     assert.equal(appComp.requires['idrive7-renderd'], '2.1.19');
     assert.equal(appComp.requires['mgu-inputgate'], '1.1.0');
     assert.equal(appComp.build.python, 'kit/tools/build.py');
@@ -918,7 +918,7 @@ test('mgu-repo.json v0.5.10 schema: 1 integrity, app v0.5.10, engine v0.5.10, on
     assert.ok(fs.existsSync(path.join(ROOT, 'kit', 'renderd', 'prebuilt', 'mgu-renderd')));
 });
 
-test('asd20d-engine v0.5.10 systemd units, drop-ins, component.json, postInstall, fw helper, and ELF ABI compatibility for MGU', () => {
+test('asd20d-engine v0.5.11 systemd units, drop-ins, component.json, postInstall, fw helper, and ELF ABI compatibility for MGU', () => {
     const { execFileSync } = require('child_process');
     const prebuiltDir = path.join(ROOT, 'native', 'asd20d-engine', 'prebuilt');
     const svc = fs.readFileSync(path.join(prebuiltDir, 'asd20d-engine.service'), 'utf8');
@@ -939,7 +939,7 @@ test('asd20d-engine v0.5.10 systemd units, drop-ins, component.json, postInstall
     assert.ok(bootSvc.includes('ExecStart=-/usr/bin/node /var/opt/asd20d-engine/current/asd20d-smartx-boot.js prepare'));
 
     const comp = JSON.parse(fs.readFileSync(path.join(prebuiltDir, 'component.json'), 'utf8'));
-    assert.equal(comp.version, '0.5.10');
+    assert.equal(comp.version, '0.5.11');
     assert.equal(comp.requires['mgu-deploy'], '0.7.0');
     assert.deepEqual(comp.activate, ['node', 'asd20d-smartx-boot.js', 'activate']);
     assert.deepEqual(comp.deactivate, ['node', 'asd20d-smartx-boot.js', 'deactivate']);
@@ -1592,7 +1592,7 @@ test('asd20d-smartx-boot.js prepare/confirm, SHM pre-init, isolated plugins dir,
 
         // 1. Happy path prepare() defaults to stock 1024x3 (lowlatProfile: 'off')
         const st1 = boot.prepare(makeOpts());
-        assert.equal(st1.version, '0.5.10');
+        assert.equal(st1.version, '0.5.11');
         assert.equal(st1.armed, true);
         assert.equal(st1.reason, 'armed');
         assert.equal(st1.lowlatProfile, 'off');
@@ -1891,7 +1891,7 @@ test('readSmartxShmSnapshot() and main.js merge live 256-byte SHM diagnostics in
         buf.write('mgu.mixer', 156, 'utf8');
         buf.write('MGU_GW_1_SINK_CF_48_MULTICHANNEL_mix', 188, 'utf8');
         fs.writeFileSync(shmFile, buf);
-        fs.writeFileSync(statusFile, JSON.stringify({ version: '0.5.10', armed: true, pluginLoaded: true, confirmed: true }));
+        fs.writeFileSync(statusFile, JSON.stringify({ version: '0.5.11', armed: true, pluginLoaded: true, confirmed: true }));
 
         const snap = boot.readSmartxShmSnapshot(shmFile, fs);
         assert.equal(snap.valid, true);
@@ -1939,7 +1939,7 @@ test('readSmartxShmSnapshot() and main.js merge live 256-byte SHM diagnostics in
             );
             assert.ok(typeof capturedGetSmartx === 'function');
             const merged = JSON.parse(capturedGetSmartx());
-            assert.equal(merged.version, '0.5.10');
+            assert.equal(merged.version, '0.5.11');
             assert.equal(merged.shm.valid, true);
             assert.equal(merged.shm.stat.mixedBlocks, 42);
             assert.equal(merged.shm.stat.diagFlags, 0xc3);

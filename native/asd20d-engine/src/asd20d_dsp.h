@@ -231,6 +231,20 @@ void asd_dsp_mix_48k_planar_f32(AsdDsp *st, float * const *ch_ptrs, uint32_t num
                                 uint32_t frames, uint8_t ping_ch, float mix_gain,
                                 double *ping_phase, double *ping_sub_phase, double *ping_clock_s);
 
+/* Render BOTH 2ch stereo (Logic 7) and 6ch discrete 5.1 (FL,FR,FC,LFE,RL,RR) in a SINGLE DSP pass
+ * into caller-provided planar buffers (zero heap allocation, zero libm). */
+void asd_dsp_render_48k_dual_planar_f32(AsdDsp *st,
+                                        float *buf2_l, float *buf2_r,
+                                        float * const buf6[6],
+                                        uint32_t frames, uint8_t ping_ch, float mix_gain,
+                                        double *ping_phase, double *ping_sub_phase, double *ping_clock_s);
+
+/* Additively mix pre-rendered dual-planar 2ch/6ch buffers into destination planar channels
+ * with soft-knee limiting (zero heap allocation, zero libm). */
+void asd_dsp_add_planar_f32(float * const *dst_ch, uint32_t dst_num_ch,
+                            const float *src2_l, const float *src2_r,
+                            const float * const src6[6], uint32_t frames);
+
 /* Render isolated single stem into 48 kHz stereo float for acoustic verification tests.
  * stem: 1=body, 2=rear_door, 3=roof_exhaust, 4=turbo_intake. */
 void asd_dsp_render_stem_stereo_f32(AsdDsp *st, float *out_lr, uint32_t frames, int stem);

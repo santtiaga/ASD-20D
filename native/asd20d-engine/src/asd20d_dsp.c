@@ -1249,6 +1249,181 @@ void asd_dsp_mix_48k_planar_f32(AsdDsp *st, float * const *ch_ptrs, uint32_t num
     }
 }
 
+void asd_dsp_render_48k_dual_planar_f32(AsdDsp *st,
+                                        float *buf2_l, float *buf2_r,
+                                        float * const buf6[6],
+                                        uint32_t frames, uint8_t ping_ch, float mix_gain,
+                                        double *ping_phase, double *ping_sub_phase, double *ping_clock_s) {
+    if (!st || !buf2_l || !buf2_r || !buf6 || frames == 0u) return;
+
+    memset(buf2_l, 0, (size_t)frames * sizeof(float));
+    memset(buf2_r, 0, (size_t)frames * sizeof(float));
+    for (uint32_t c = 0; c < 6u; ++c) {
+        if (buf6[c]) memset(buf6[c], 0, (size_t)frames * sizeof(float));
+    }
+
+    float gain = asd_clamp(asd_isfinite(mix_gain) ? mix_gain : 1.0f, 0.0f, 1.0f);
+
+    if (st->params.on && ping_ch >= 1u && ping_ch <= 8u &&
+        ping_phase && ping_sub_phase && ping_clock_s) {
+        const double dt = 1.0 / (double)ASD_SR;
+        const double dphase = (double)(1000.0f * ASD_TWO_PI) * dt;
+        const double dsub   = (double)(80.0f * ASD_TWO_PI) * dt;
+        float amp = asd_clamp(st->params.volume * gain * 0.40f, 0.0f, 0.35f);
+        float peak = 0.0f;
+        uint32_t target = (uint32_t)(ping_ch - 1u);
+
+        for (uint32_t i = 0; i < frames; ++i) {
+            float gate = 0.0f;
+            if (*ping_clock_s < 1.0) {
+                if (*ping_clock_s < 0.01) gate = (float)(*ping_clock_s / 0.01);
+                else if (*ping_clock_s > 0.99) gate = (float)((1.0 - *ping_clock_s) / 0.01);
+                else gate = 1.0f;
+            }
+            float s = asd_sin((float)(*ping_phase)) * amp * gate;
+            float sub = asd_sin((float)(*ping_sub_phase)) * amp * gate;
+            float dual = sub * 0.65f + s * 0.35f;
+
+            if (target < 6u && buf6[target]) {
+                float val6 = (ping_ch == 4u) ? dual : s;
+                buf6[target][i] = val6;
+                float ab6 = asd_fabs(val6);
+                if (ab6 > peak) peak = ab6;
+            }
+
+            if (ping_ch == 1u) {
+                buf2_l[i] = s;
+            } else if (ping_ch == 2u) {
+                buf2_r[i] = s;
+            } else if (ping_ch == 3u) {
+                buf2_l[i] = s;
+                buf2_r[i] = s;
+            } else if (ping_ch == 4u) {
+                buf2_l[i] = dual;
+                buf2_r[i] = dual;
+            } else if (ping_ch == 5u) {
+                buf2_l[i] = s;
+                buf2_r[i] = -s;
+            } else if (ping_ch == 6u) {
+                buf2_l[i] = -s;
+                buf2_r[i] = s;
+            } else {
+                buf2_l[i] = s;
+                buf2_r[i] = s;
+            }
+            float ab = asd_fabs((ping_ch == 4u) ? dual : s);
+            if (ab > peak) peak = ab;
+
+            *ping_phase += dphase;
+            if (*ping_phase >= (double)ASD_TWO_PI) *ping_phase -= (double)ASD_TWO_PI;
+            *ping_sub_phase += dsub;
+            if (*ping_sub_phase >= (double)ASD_TWO_PI) *ping_sub_phase -= (double)ASD_TWO_PI;
+            *ping_clock_s += dt;
+            if (*ping_clock_s >= 3.0) *ping_clock_s -= 3.0;
+        }
+        st->last_peak = peak;
+        return;
+    }
+
+    float buf_lr[ASD20D_BLOCK_48K * 2u];
+    int16_t buf_51[ASD20D_BLOCK_48K * 6u];
+    const float inv_s16 = 1.0f / 32767.0f;
+    uint32_t done = 0;
+
+    while (done < frames) {
+        uint32_t chunk = frames - done;
+        if (chunk > ASD20D_BLOCK_48K) chunk = ASD20D_BLOCK_48K;
+        render_block_internal(st, NULL, buf_lr, buf_51, chunk, 1, 0);
+        for (uint32_t i = 0; i < chunk; ++i) {
+            buf2_l[done + i] = buf_lr[i * 2u + 0u] * gain;
+            buf2_r[done + i] = buf_lr[i * 2u + 1u] * gain;
+        }
+        for (uint32_t c = 0; c < 6u; ++c) {
+            if (!buf6[c]) continue;
+            float *dst = buf6[c] + done;
+            for (uint32_t i = 0; i < chunk; ++i) {
+                dst[i] = (float)buf_51[i * 6u + c] * inv_s16 * gain;
+            }
+        }
+        done += chunk;
+    }
+}
+
+void asd_dsp_add_planar_f32(float * const *dst_ch, uint32_t dst_num_ch,
+                            const float *src2_l, const float *src2_r,
+                            const float * const src6[6], uint32_t frames) {
+    if (!dst_ch || dst_num_ch == 0u || !src2_l || !src2_r || !src6 || frames == 0u) return;
+
+    if (dst_num_ch == 1u) {
+        if (!dst_ch[0]) return;
+        float *d = dst_ch[0];
+        for (uint32_t i = 0; i < frames; ++i) {
+            d[i] = soft_limit(d[i] + 0.5f * (src2_l[i] + src2_r[i]));
+        }
+    } else if (dst_num_ch == 2u) {
+        if (dst_ch[0]) {
+            float *d0 = dst_ch[0];
+            for (uint32_t i = 0; i < frames; ++i) {
+                d0[i] = soft_limit(d0[i] + src2_l[i]);
+            }
+        }
+        if (dst_ch[1]) {
+            float *d1 = dst_ch[1];
+            for (uint32_t i = 0; i < frames; ++i) {
+                d1[i] = soft_limit(d1[i] + src2_r[i]);
+            }
+        }
+    } else if (dst_num_ch >= 6u && dst_num_ch < 8u) {
+        for (uint32_t c = 0; c < 6u; ++c) {
+            if (!dst_ch[c] || !src6[c]) continue;
+            float *d = dst_ch[c];
+            const float *s = src6[c];
+            for (uint32_t i = 0; i < frames; ++i) {
+                d[i] = soft_limit(d[i] + s[i]);
+            }
+        }
+    } else if (dst_num_ch >= 8u) {
+        if (dst_ch[0]) {
+            float *d0 = dst_ch[0];
+            for (uint32_t i = 0; i < frames; ++i) {
+                d0[i] = soft_limit(d0[i] + src2_l[i]);
+            }
+        }
+        if (dst_ch[1]) {
+            float *d1 = dst_ch[1];
+            for (uint32_t i = 0; i < frames; ++i) {
+                d1[i] = soft_limit(d1[i] + src2_r[i]);
+            }
+        }
+        for (uint32_t c = 0; c < 6u; ++c) {
+            if (!dst_ch[2u + c] || !src6[c]) continue;
+            float *d = dst_ch[2u + c];
+            const float *s = src6[c];
+            for (uint32_t i = 0; i < frames; ++i) {
+                d[i] = soft_limit(d[i] + s[i]);
+            }
+        }
+    } else {
+        for (uint32_t c = 0; c < dst_num_ch; ++c) {
+            if (!dst_ch[c]) continue;
+            float *d = dst_ch[c];
+            if (c == 0u) {
+                for (uint32_t i = 0; i < frames; ++i) {
+                    d[i] = soft_limit(d[i] + src2_l[i]);
+                }
+            } else if (c == 1u) {
+                for (uint32_t i = 0; i < frames; ++i) {
+                    d[i] = soft_limit(d[i] + src2_r[i]);
+                }
+            } else {
+                for (uint32_t i = 0; i < frames; ++i) {
+                    d[i] = soft_limit(d[i] + 0.5f * (src2_l[i] + src2_r[i]));
+                }
+            }
+        }
+    }
+}
+
 /* Built-in 12-second B47D20TÜ1 Stage 1 + ZF 8HP drive profile for bench/demo preview */
 void asd_demo_step_ex(float t_s, float *rpm_out, float *torque_out, float *speed_out,
                       float *pedal_out, float *boost_out, int8_t *gear_out) {

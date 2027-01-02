@@ -48,6 +48,7 @@ namespace {
 
 constexpr size_t kMaxCachedStreams = 16;
 constexpr size_t kMaxChannelsPerStream = 16;
+constexpr size_t kMaxSharedFrames = 2048;
 constexpr uint64_t kStaleTimeoutNs = 1500000000ull; /* 1500 ms */
 
 uint64_t nowMonoNs() {
@@ -139,11 +140,58 @@ struct OrigPluginState {
     bool loaded;
 };
 
+struct SharedTickState {
+    AsdDsp dsp;
+    bool dspInited;
+    uint32_t usedBits;
+    uint32_t consumedMask;
+    uint32_t frameLength;
+    uint64_t monoNs;
+    uint32_t lastAskSeq;
+    uint32_t mixedBlocks;
+    uint32_t maxBlockUs;
+    double pingPhase;
+    double pingSubPhase;
+    double pingClockS;
+    uint8_t lastPingCh;
+    uint8_t diagFlags;
+    uint8_t lastOrigRc;
+    bool hasAudio;
+    char primary6chName[64];
+    char oemActiveName[60];
+    float buf2[2][kMaxSharedFrames];
+    float buf6[6][kMaxSharedFrames];
+};
+
 static PluginConfig g_cfg;
 static OrigPluginState g_orig = { nullptr, nullptr, nullptr, nullptr, nullptr, false };
 static AsdSmartxShm* g_shm = nullptr;
 static uint32_t g_activeZones = 0;
 static uint32_t g_have6chTarget = 0;
+static SharedTickState g_tick;
+
+void resetSharedTick() {
+    std::memset(&g_tick, 0, sizeof(g_tick));
+    asd_dsp_init(&g_tick.dsp);
+    g_tick.dspInited = true;
+}
+
+uint32_t allocTargetBit() {
+    for (uint32_t b = 0; b < 31u; ++b) {
+        uint32_t mask = (1u << b);
+        if ((g_tick.usedBits & mask) == 0u) {
+            g_tick.usedBits |= mask;
+            return mask;
+        }
+    }
+    return 0x80000000u;
+}
+
+void freeTargetBit(uint32_t bit) {
+    if (bit && bit != 0x80000000u) {
+        g_tick.usedBits &= ~bit;
+    }
+}
 
 /* Zero-alloc comma-separated instance whitelist matcher (empty = allow all). */
 bool matchesTargetInstance(const char* name) {
@@ -271,7 +319,8 @@ public:
           mOrigInitialized(false),
           mIsTarget(wrappedType && std::strcmp(wrappedType, "asd20d.synth") == 0
                         ? true
-                        : matchesTargetInstance(instanceName.c_str())) {
+                        : matchesTargetInstance(instanceName.c_str())),
+          mTargetBit(0u) {
         asd_dsp_init(&mDsp);
         std::memset(mStreams, 0, sizeof(mStreams));
         std::memset(mWrappedType, 0, sizeof(mWrappedType));
@@ -280,15 +329,21 @@ public:
                       wrappedType ? wrappedType : "asd20d.synth");
         std::snprintf(mInstanceNameBuf, sizeof(mInstanceNameBuf), "%s", instanceName.c_str());
         if (mIsTarget) {
-            __atomic_add_fetch(&g_activeZones, 1u, __ATOMIC_RELAXED);
+            uint32_t active = __atomic_add_fetch(&g_activeZones, 1u, __ATOMIC_RELAXED);
+            if (active == 1u || !g_tick.dspInited) {
+                resetSharedTick();
+            }
+            mTargetBit = allocTargetBit();
             openShmIfNeeded();
         }
     }
 
     ~AsdDirectMixCore() override {
         if (mIsTarget) {
+            freeTargetBit(mTargetBit);
             if (__atomic_sub_fetch(&g_activeZones, 1u, __ATOMIC_RELAXED) == 0u) {
                 __atomic_store_n(&g_have6chTarget, 0u, __ATOMIC_RELAXED);
+                resetSharedTick();
             }
         }
     }
@@ -299,6 +354,15 @@ public:
         mPingSubPhase = 0.0;
         mPingClockS = 0.0;
         mLastPingCh = 0;
+        if (mIsTarget) {
+            asd_dsp_init(&g_tick.dsp);
+            g_tick.pingPhase = 0.0;
+            g_tick.pingSubPhase = 0.0;
+            g_tick.pingClockS = 0.0;
+            g_tick.lastPingCh = 0u;
+            g_tick.consumedMask = 0u;
+            g_tick.hasAudio = false;
+        }
         if (mOrigCore) return mOrigCore->reset();
         return IasAudio::eIasAudioProcOK;
     }
@@ -324,6 +388,9 @@ public:
         uint32_t initCh = (mNumStreams > 0 && mStreams[0]) ? mStreams[0]->getNumberChannels() : 0u;
         if (initCh >= 6u) {
             __atomic_store_n(&g_have6chTarget, 1u, __ATOMIC_RELAXED);
+            if (!g_tick.primary6chName[0]) {
+                std::snprintf(g_tick.primary6chName, sizeof(g_tick.primary6chName), "%s", mInstanceNameBuf);
+            }
         }
         if (mSampleRate == g_cfg.mixSampleRate &&
             (initCh >= 6u || !__atomic_load_n(&g_have6chTarget, __ATOMIC_RELAXED))) {
@@ -338,8 +405,6 @@ public:
         if (!mIsTarget) {
             return mOrigCore ? mOrigCore->process() : IasAudio::eIasAudioProcOK;
         }
-        /* Diagnostic flags describe this block only; never carry MIXED_ANY forward. */
-        mDiagFlags = ASD_SHM_DIAG_PROC_CALLED;
         /* Safety guard: NEVER touch 24 kHz BRZ_1 handsfree/speech/mic zones
          * and NEVER overwrite 48 kHz SHM stats from a 24 kHz zone. */
         IasAudio::IasAudioProcessingResult rc = IasAudio::eIasAudioProcOK;
@@ -347,14 +412,22 @@ public:
         if (mOrigCore) {
             rc = mOrigCore->process();
             mLastOrigRc = static_cast<uint8_t>(static_cast<int>(rc) & 0xff);
+            if (mSampleRate == g_cfg.mixSampleRate) {
+                g_tick.lastOrigRc = mLastOrigRc;
+            }
             if (static_cast<int>(rc) == 2) {
                 origDisabled = true;
                 mDiagFlags |= ASD_SHM_DIAG_ORIG_DISABLED;
+                if (mSampleRate == g_cfg.mixSampleRate) {
+                    g_tick.diagFlags |= ASD_SHM_DIAG_ORIG_DISABLED;
+                }
             } else if (rc != IasAudio::eIasAudioProcOK) {
                 mDiagFlags |= ASD_SHM_DIAG_ORIG_ERR;
-                if (mSampleRate == g_cfg.mixSampleRate &&
-                    !__atomic_load_n(&g_have6chTarget, __ATOMIC_RELAXED)) {
-                    publishStat(0, 0);
+                if (mSampleRate == g_cfg.mixSampleRate) {
+                    g_tick.diagFlags |= ASD_SHM_DIAG_ORIG_ERR;
+                    if (!__atomic_load_n(&g_have6chTarget, __ATOMIC_RELAXED)) {
+                        publishStat(0, 0);
+                    }
                 }
                 return rc;
             }
@@ -363,10 +436,13 @@ public:
         if (mSampleRate != g_cfg.mixSampleRate) {
             mDiagFlags |= ASD_SHM_DIAG_RATE_MISMATCH;
             if (g_shm && __atomic_load_n(&g_shm->stat.plugin_mono_ns, __ATOMIC_RELAXED) == 0ull) {
+                g_tick.diagFlags |= ASD_SHM_DIAG_RATE_MISMATCH;
                 publishStat(0, 0);
             }
             return IasAudio::eIasAudioProcOK;
         }
+
+        mDiagFlags |= ASD_SHM_DIAG_PROC_CALLED;
 
         /* Refresh live output streams from mConfig on every block with zero heap allocs
          * (mirrors OEM IasMixerCore::processChild() which handles late-bound mappings). */
@@ -410,78 +486,158 @@ public:
 
         if (mFrameLength == 0 || liveCount == 0) {
             mDiagFlags |= ASD_SHM_DIAG_NO_STREAMS;
+            g_tick.diagFlags |= ASD_SHM_DIAG_NO_STREAMS;
             publishStat(0, 0);
             return IasAudio::eIasAudioProcOK;
+        }
+
+        /* Track 6ch GW presence for stat reporting. */
+        uint32_t primaryCh = 0u;
+        if (liveStreams[0]) {
+            primaryCh = liveStreams[0]->getNumberChannels();
+            if (primaryCh >= 6u) {
+                __atomic_store_n(&g_have6chTarget, 1u, __ATOMIC_RELAXED);
+                if (!g_tick.primary6chName[0]) {
+                    std::snprintf(g_tick.primary6chName, sizeof(g_tick.primary6chName), "%s", mInstanceNameBuf);
+                }
+            }
+        }
+
+        /* Zero-overhead probe: detect which GW mixer carries live OEM CarPlay/Media audio. */
+        if (!origDisabled && liveStreams[0]) {
+            IasAudio::IasSimpleAudioStream* s0 = liveStreams[0]->asNonInterleavedStream();
+            if (s0 && s0->getNumberChannels() > 0 && s0->mAudioBuffers.size() > 0 && s0->mAudioBuffers[0]) {
+                const float* ch0 = s0->mAudioBuffers[0];
+                const uint32_t step = (mFrameLength >= 8u) ? (mFrameLength / 8u) : 1u;
+                for (uint32_t k = 0; k < mFrameLength; k += step) {
+                    if (asd_fabs(ch0[k]) > 1e-4f) {
+                        if (!g_tick.oemActiveName[0] || primaryCh >= 6u) {
+                            std::snprintf(g_tick.oemActiveName, sizeof(g_tick.oemActiveName), "%.59s", mInstanceNameBuf);
+                        }
+                        break;
+                    }
+                }
+            }
         }
 
         if (!g_shm) return IasAudio::eIasAudioProcOK;
 
         const uint64_t t0_ns = nowMonoNs();
-        AsdAsk ask;
-        uint32_t askFlags = 0;
-        uint64_t askTsNs = 0;
-        bool haveAsk = asd_shm_read_ask(g_shm, &ask, &askFlags, &askTsNs) != 0;
+        const bool newTick = (g_tick.consumedMask == 0u) ||
+                             ((g_tick.consumedMask & mTargetBit) != 0u) ||
+                             (mFrameLength != g_tick.frameLength) ||
+                             (t0_ns > g_tick.monoNs && (t0_ns - g_tick.monoNs) > 10000000ull);
 
-        bool stale = (!haveAsk) || (t0_ns > askTsNs && (t0_ns - askTsNs) > kStaleTimeoutNs);
-        uint8_t pingCh = 0;
-        if (haveAsk && !stale) {
-            AsdParams p;
-            std::memset(&p, 0, sizeof(p));
-            p.preset = ask.preset < ASD_PRESET_COUNT ? ask.preset : 0u;
-            float vol = static_cast<float>(ask.volume) * 0.01f;
-            if (vol > g_cfg.maxMixGain) vol = g_cfg.maxMixGain;
-            p.volume = vol;
-            p.hump_gain = static_cast<float>(ask.hump_pct) * 0.01f;
-            p.high_gain = static_cast<float>(ask.high_pct) * 0.01f;
-            p.spatial_rear_gain = static_cast<float>(ask.spatial_rear_pct) * 0.01f;
-            p.rear_door_gain = static_cast<float>(ask.rear_door_pct) * 0.01f;
-            p.turbo_right_gain = static_cast<float>(ask.turbo_right_pct) * 0.01f;
-            p.high_attack_s = static_cast<float>(ask.high_attack_10ms) * 0.01f;
-            p.high_release_s = static_cast<float>(ask.high_release_10ms) * 0.01f;
-            p.max_torque_nm = ask.max_torque_nm;
-            p.logic7_matrix = (ask.flags2 & ASD_FLAG2_LOGIC7) ? 1u : 0u;
-            p.auto_drive_mode = (ask.flags2 & ASD_FLAG2_AUTO_MODE) ? 1u : 0u;
-            p.straight_pipe = (ask.flags2 & ASD_FLAG2_STRAIGHT_PIPE) ? 1u : 0u;
-            p.on = (ask.on && ask.output_mode == ASD_OUT_SMARTX_PLUGIN) ? 1u : 0u;
-            if (p.on) mDiagFlags |= ASD_SHM_DIAG_ASK_ON;
-            asd_dsp_set_params(&mDsp, &p);
-            pingCh = p.on ? ask.ping_ch : 0u;
+        uint8_t pingCh = g_tick.lastPingCh;
+        if (newTick) {
+            g_tick.consumedMask = 0u;
+            g_tick.frameLength = mFrameLength;
+            g_tick.monoNs = t0_ns;
+            /* Diagnostic flags describe this tick only; never carry MIXED_ANY/STALE_ASK forward. */
+            g_tick.diagFlags = static_cast<uint8_t>(ASD_SHM_DIAG_PROC_CALLED |
+                                                    (origDisabled ? ASD_SHM_DIAG_ORIG_DISABLED : 0u));
 
-            uint32_t seq = __atomic_load_n(&g_shm->ask_seq, __ATOMIC_RELAXED);
-            if (seq != mLastAskSeq) {
-                mLastAskSeq = seq;
-                if (askFlags & (2u | 4u)) {
-                    uint8_t fm = 0;
-                    if (askFlags & 2u) fm |= ASD_FRESH_RPM;
-                    if (askFlags & 4u) fm |= ASD_FRESH_TORQUE;
-                    float dtRpm = ask.dt_s > 0.001f ? ask.dt_s : 0.02f;
-                    float dtTq = ask.dt_torque_s > 0.001f ? ask.dt_torque_s : dtRpm;
-                    asd_dsp_feed_ex(&mDsp, ask.rpm, ask.torque_nm, ask.speed_kmh, dtRpm, dtTq, fm);
-                }
-                if (askFlags & (8u | 16u | 1u)) {
-                    float ped = (ask.pedal_pct <= 100u) ? static_cast<float>(ask.pedal_pct) : -1.0f;
-                    float bst = (ask.boost_002bar <= 250u) ? static_cast<float>(ask.boost_002bar) * 0.02f : -1.0f;
-                    float dtPed = ask.dt_pedal_ms > 0u ? static_cast<float>(ask.dt_pedal_ms) * 0.001f : 0.02f;
-                    asd_dsp_feed_predictive(&mDsp, ped, dtPed, bst, ask.gear,
-                                            ask.drive_mode, ask.engine_run, ask.flags2);
-                }
-            }
-        } else {
-            /* Stale or missing SHM: smoothly fade to silence so OEM audio is unaffected. */
-            mDiagFlags |= ASD_SHM_DIAG_STALE_ASK;
-            mDsp.params.on = 0u;
+            AsdAsk ask;
+            uint32_t askFlags = 0;
+            uint64_t askTsNs = 0;
+            bool haveAsk = asd_shm_read_ask(g_shm, &ask, &askFlags, &askTsNs) != 0;
+
+            bool stale = (!haveAsk) || (t0_ns > askTsNs && (t0_ns - askTsNs) > kStaleTimeoutNs);
             pingCh = 0u;
+            if (haveAsk && !stale) {
+                /* Clear stale flag immediately once fresh SHM frames arrive. */
+                g_tick.diagFlags &= static_cast<uint8_t>(~ASD_SHM_DIAG_STALE_ASK);
+
+                AsdParams p;
+                std::memset(&p, 0, sizeof(p));
+                p.preset = ask.preset < ASD_PRESET_COUNT ? ask.preset : 0u;
+                float vol = static_cast<float>(ask.volume) * 0.01f;
+                if (vol > g_cfg.maxMixGain) vol = g_cfg.maxMixGain;
+                p.volume = vol;
+                p.hump_gain = static_cast<float>(ask.hump_pct) * 0.01f;
+                p.high_gain = static_cast<float>(ask.high_pct) * 0.01f;
+                p.spatial_rear_gain = static_cast<float>(ask.spatial_rear_pct) * 0.01f;
+                p.rear_door_gain = static_cast<float>(ask.rear_door_pct) * 0.01f;
+                p.turbo_right_gain = static_cast<float>(ask.turbo_right_pct) * 0.01f;
+                p.high_attack_s = static_cast<float>(ask.high_attack_10ms) * 0.01f;
+                p.high_release_s = static_cast<float>(ask.high_release_10ms) * 0.01f;
+                p.max_torque_nm = ask.max_torque_nm;
+                p.logic7_matrix = (ask.flags2 & ASD_FLAG2_LOGIC7) ? 1u : 0u;
+                p.auto_drive_mode = (ask.flags2 & ASD_FLAG2_AUTO_MODE) ? 1u : 0u;
+                p.straight_pipe = (ask.flags2 & ASD_FLAG2_STRAIGHT_PIPE) ? 1u : 0u;
+                p.on = (ask.on && ask.output_mode == ASD_OUT_SMARTX_PLUGIN) ? 1u : 0u;
+                if (p.on) {
+                    g_tick.diagFlags |= ASD_SHM_DIAG_ASK_ON;
+                } else {
+                    g_tick.diagFlags &= static_cast<uint8_t>(~ASD_SHM_DIAG_ASK_ON);
+                }
+                asd_dsp_set_params(&g_tick.dsp, &p);
+                pingCh = p.on ? ask.ping_ch : 0u;
+
+                uint32_t seq = __atomic_load_n(&g_shm->ask_seq, __ATOMIC_RELAXED);
+                if (seq != g_tick.lastAskSeq) {
+                    g_tick.lastAskSeq = seq;
+                    if (askFlags & (2u | 4u)) {
+                        uint8_t fm = 0;
+                        if (askFlags & 2u) fm |= ASD_FRESH_RPM;
+                        if (askFlags & 4u) fm |= ASD_FRESH_TORQUE;
+                        float dtRpm = ask.dt_s > 0.001f ? ask.dt_s : 0.02f;
+                        float dtTq = ask.dt_torque_s > 0.001f ? ask.dt_torque_s : dtRpm;
+                        asd_dsp_feed_ex(&g_tick.dsp, ask.rpm, ask.torque_nm, ask.speed_kmh, dtRpm, dtTq, fm);
+                    }
+                    if (askFlags & (8u | 16u | 1u)) {
+                        float ped = (ask.pedal_pct <= 100u) ? static_cast<float>(ask.pedal_pct) : -1.0f;
+                        float bst = (ask.boost_002bar <= 250u) ? static_cast<float>(ask.boost_002bar) * 0.02f : -1.0f;
+                        float dtPed = ask.dt_pedal_ms > 0u ? static_cast<float>(ask.dt_pedal_ms) * 0.001f : 0.02f;
+                        asd_dsp_feed_predictive(&g_tick.dsp, ped, dtPed, bst, ask.gear,
+                                                ask.drive_mode, ask.engine_run, ask.flags2);
+                    }
+                }
+            } else {
+                /* Stale or missing SHM: smoothly fade to silence so OEM audio is unaffected. */
+                g_tick.diagFlags |= ASD_SHM_DIAG_STALE_ASK;
+                g_tick.diagFlags &= static_cast<uint8_t>(~ASD_SHM_DIAG_ASK_ON);
+                g_tick.dsp.params.on = 0u;
+                pingCh = 0u;
+            }
+
+            if (pingCh != g_tick.lastPingCh) {
+                g_tick.pingPhase = 0.0;
+                g_tick.pingSubPhase = 0.0;
+                g_tick.pingClockS = 0.0;
+                g_tick.lastPingCh = pingCh;
+            }
+
+            if ((g_tick.dsp.params.on || g_tick.dsp.env_master > 0.001f) &&
+                mFrameLength <= kMaxSharedFrames) {
+                float* b6[6] = {
+                    g_tick.buf6[0], g_tick.buf6[1], g_tick.buf6[2],
+                    g_tick.buf6[3], g_tick.buf6[4], g_tick.buf6[5]
+                };
+                asd_dsp_render_48k_dual_planar_f32(&g_tick.dsp, g_tick.buf2[0], g_tick.buf2[1], b6,
+                                                   mFrameLength, pingCh, g_cfg.maxMixGain,
+                                                   &g_tick.pingPhase, &g_tick.pingSubPhase,
+                                                   &g_tick.pingClockS);
+                g_tick.hasAudio = true;
+                g_tick.mixedBlocks++;
+                g_tick.diagFlags |= ASD_SHM_DIAG_MIXED_ANY;
+            } else {
+                g_tick.hasAudio = false;
+            }
+
+            const uint64_t t1_ns = nowMonoNs();
+            const uint32_t blockUs = (t1_ns >= t0_ns) ? static_cast<uint32_t>((t1_ns - t0_ns) / 1000ull) : 0u;
+            if (blockUs > g_tick.maxBlockUs) g_tick.maxBlockUs = blockUs;
+            publishStat(primaryCh, blockUs);
         }
 
-        if (pingCh != mLastPingCh) {
-            mPingPhase = 0.0;
-            mPingSubPhase = 0.0;
-            mPingClockS = 0.0;
-            mLastPingCh = pingCh;
-        }
+        g_tick.consumedMask |= mTargetBit;
 
-        uint32_t mixedCh = 0;
-        if (mDsp.params.on || mDsp.env_master > 0.001f) {
+        if (g_tick.hasAudio && mFrameLength <= kMaxSharedFrames) {
+            const float* b6const[6] = {
+                g_tick.buf6[0], g_tick.buf6[1], g_tick.buf6[2],
+                g_tick.buf6[3], g_tick.buf6[4], g_tick.buf6[5]
+            };
             for (size_t i = 0; i < liveCount; ++i) {
                 IasAudio::IasAudioStream* st = liveStreams[i];
                 if (!st) continue;
@@ -521,28 +677,66 @@ public:
                         }
                     }
                 }
-                asd_dsp_mix_48k_planar_f32(&mDsp, chBufs, nCh, mFrameLength, pingCh,
-                                           g_cfg.maxMixGain, &mPingPhase, &mPingSubPhase,
-                                           &mPingClockS);
+                asd_dsp_add_planar_f32(chBufs, nCh, g_tick.buf2[0], g_tick.buf2[1], b6const, mFrameLength);
+                if (nCh >= 6u) {
+                    __atomic_store_n(&g_have6chTarget, 1u, __ATOMIC_RELAXED);
+                    if (!g_tick.primary6chName[0]) {
+                        std::snprintf(g_tick.primary6chName, sizeof(g_tick.primary6chName), "%s", mInstanceNameBuf);
+                    }
+                }
+            }
+        } else if (mFrameLength > kMaxSharedFrames &&
+                   (g_tick.dsp.params.on || g_tick.dsp.env_master > 0.001f)) {
+            uint32_t mixedCh = 0;
+            for (size_t i = 0; i < liveCount; ++i) {
+                IasAudio::IasAudioStream* st = liveStreams[i];
+                if (!st) continue;
+                IasAudio::IasSimpleAudioStream* simple = st->asNonInterleavedStream();
+                if (!simple) continue;
+                uint32_t nCh = simple->getNumberChannels();
+                if (nCh == 0 || nCh > kMaxChannelsPerStream) continue;
+
+                float* chBufs[kMaxChannelsPerStream] = {};
+                uint32_t validCh = 0;
+                if (simple->mAudioBuffers.size() == nCh) {
+                    for (uint32_t c = 0; c < nCh; ++c) {
+                        chBufs[c] = simple->mAudioBuffers[c];
+                        if (chBufs[c]) validCh++;
+                    }
+                }
+                /* A partially populated mAudioBuffers vector is not authoritative:
+                 * retry the SmartX accessor so missing channel pointers are recovered. */
+                if (validCh != nCh && mStreamPtrs[i].size() == nCh) {
+                    std::fill(mStreamPtrs[i].begin(), mStreamPtrs[i].end(), nullptr);
+                    uint32_t stride = 0;
+                    uint32_t gRc = simple->getAudioDataPointers(mStreamPtrs[i], &stride);
+                    if (gRc == 0) {
+                        validCh = 0;
+                        for (uint32_t c = 0; c < nCh; ++c) {
+                            chBufs[c] = mStreamPtrs[i][c];
+                            if (chBufs[c]) validCh++;
+                        }
+                    }
+                }
+                if (validCh == 0) continue;
+
+                if (origDisabled) {
+                    for (uint32_t c = 0; c < nCh; ++c) {
+                        if (chBufs[c]) {
+                            std::memset(chBufs[c], 0, mFrameLength * sizeof(float));
+                        }
+                    }
+                }
+                asd_dsp_mix_48k_planar_f32(&g_tick.dsp, chBufs, nCh, mFrameLength, pingCh,
+                                           g_cfg.maxMixGain, &g_tick.pingPhase, &g_tick.pingSubPhase,
+                                           &g_tick.pingClockS);
                 if (nCh > mixedCh) mixedCh = nCh;
             }
-            if (mixedCh > 0) mDiagFlags |= ASD_SHM_DIAG_MIXED_ANY;
-            mMixedBlocks++;
+            if (mixedCh > 0) g_tick.diagFlags |= ASD_SHM_DIAG_MIXED_ANY;
+            g_tick.mixedBlocks++;
+            publishStat(mixedCh, 0u);
         }
 
-        if (mixedCh >= 6u || (mNumStreams > 0 && mStreams[0] && mStreams[0]->getNumberChannels() >= 6u)) {
-            __atomic_store_n(&g_have6chTarget, 1u, __ATOMIC_RELAXED);
-        }
-        const uint64_t t1_ns = nowMonoNs();
-        const uint32_t blockUs = (t1_ns >= t0_ns) ? static_cast<uint32_t>((t1_ns - t0_ns) / 1000ull) : 0u;
-        if (blockUs > mMaxBlockUs) mMaxBlockUs = blockUs;
-
-        const bool shouldPublishStat = (mixedCh >= 6u) ||
-            (mNumStreams > 0 && mStreams[0] && mStreams[0]->getNumberChannels() >= 6u) ||
-            (__atomic_load_n(&g_have6chTarget, __ATOMIC_RELAXED) == 0u);
-        if (shouldPublishStat) {
-            publishStat(mixedCh, blockUs);
-        }
         return IasAudio::eIasAudioProcOK;
     }
 
@@ -592,27 +786,35 @@ private:
         st.plugin_pid = static_cast<uint32_t>(::getpid());
         st.sample_rate = mSampleRate;
         st.frame_length = mFrameLength;
-        st.channels = activeChannels ? activeChannels : (mNumStreams > 0 && mStreams[0] ? mStreams[0]->getNumberChannels() : 0u);
-        st.mixed_blocks = mMixedBlocks;
-        st.max_block_us = mMaxBlockUs;
+        st.channels = __atomic_load_n(&g_have6chTarget, __ATOMIC_RELAXED)
+            ? 6u
+            : (activeChannels ? activeChannels : (mNumStreams > 0 && mStreams[0] ? mStreams[0]->getNumberChannels() : 0u));
+        st.mixed_blocks = g_tick.mixedBlocks;
+        st.max_block_us = g_tick.maxBlockUs;
         st.active_zones = __atomic_load_n(&g_activeZones, __ATOMIC_RELAXED);
         st.wrapped_ok = (mOrigCore != nullptr) ? 1u : 0u;
-        st.level_pct = toPct(mDsp.last_peak);
-        st.band1_pct = toPct(mDsp.last_b1_rms);
-        st.rear_pct = toPct(mDsp.last_rear_rms);
-        st.band2_pct = toPct(mDsp.last_b2_rms);
-        st.turbo_pct = toPct(mDsp.last_turbo_rms);
-        st.cut_active = mDsp.tel.cut_active ? 1u : 0u;
-        st.delta_phase = mDsp.tel.delta_phase;
-        float maxTq = mDsp.params.max_torque_nm > 1.0f ? mDsp.params.max_torque_nm : 400.0f;
-        float dtqPct = asd_clamp((mDsp.tel.delta_tq_nm / maxTq) * 100.0f, -100.0f, 100.0f);
+        st.level_pct = toPct(g_tick.dsp.last_peak);
+        st.band1_pct = toPct(g_tick.dsp.last_b1_rms);
+        st.rear_pct = toPct(g_tick.dsp.last_rear_rms);
+        st.band2_pct = toPct(g_tick.dsp.last_b2_rms);
+        st.turbo_pct = toPct(g_tick.dsp.last_turbo_rms);
+        st.cut_active = g_tick.dsp.tel.cut_active ? 1u : 0u;
+        st.delta_phase = g_tick.dsp.tel.delta_phase;
+        float maxTq = g_tick.dsp.params.max_torque_nm > 1.0f ? g_tick.dsp.params.max_torque_nm : 400.0f;
+        float dtqPct = asd_clamp((g_tick.dsp.tel.delta_tq_nm / maxTq) * 100.0f, -100.0f, 100.0f);
         st.delta_tq_pct = static_cast<int8_t>(dtqPct);
-        st.diag_flags = mDiagFlags;
-        st.last_orig_rc = mLastOrigRc;
+        st.diag_flags = g_tick.diagFlags;
+        st.last_orig_rc = g_tick.lastOrigRc;
         st.num_streams = static_cast<uint8_t>(mNumStreams & 0xffu);
-        st.eff_rpm = mDsp.smooth_rpm;
+        st.eff_rpm = g_tick.dsp.smooth_rpm;
         std::snprintf(st.wrapped_type, sizeof(st.wrapped_type), "%s", mWrappedType);
-        std::snprintf(st.instance_name, sizeof(st.instance_name), "%s", mInstanceNameBuf);
+        if (g_tick.oemActiveName[0]) {
+            std::snprintf(st.instance_name, sizeof(st.instance_name), "%s*", g_tick.oemActiveName);
+        } else if (g_tick.primary6chName[0]) {
+            std::snprintf(st.instance_name, sizeof(st.instance_name), "%s", g_tick.primary6chName);
+        } else {
+            std::snprintf(st.instance_name, sizeof(st.instance_name), "%s", mInstanceNameBuf);
+        }
         asd_shm_write_stat(g_shm, &st);
     }
 
@@ -631,6 +833,7 @@ private:
     uint8_t mLastOrigRc;
     bool mOrigInitialized;
     bool mIsTarget;
+    uint32_t mTargetBit;
     char mWrappedType[32];
     char mInstanceNameBuf[64];
     std::vector<float*> mStreamPtrs[kMaxCachedStreams];

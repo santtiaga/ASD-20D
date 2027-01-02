@@ -25,7 +25,7 @@ var crypto = require('crypto');
 var fs = require('fs');
 var path = require('path');
 
-var VERSION = '0.5.8';
+var VERSION = '0.5.9';
 
 var SHM_SIZE = 256;
 var SHM_MAGIC = 0x58534441; // "ADSX" LE
@@ -440,7 +440,7 @@ function buildPluginConf(cfg, state) {
                 wrapType: 'mgu.mixer',
                 origPlugin: cfg.oemPlugin,
                 maxMixGain: gainNum,
-                targetInstances: ''
+                targetInstances: '65929_mix,131465_mix,65930_mix,131466_mix,65932_mix,131468_mix'
             });
             confText = confText.replace(/^shm_path=.*$/m, 'shm_path=' + cfg.shmPath);
         }
@@ -455,11 +455,22 @@ function buildPluginConf(cfg, state) {
             'shm_path=' + cfg.shmPath,
             'mix_sample_rate=48000',
             'max_mix_gain=' + gainNum.toFixed(2),
-            'target_instances=', // diagnostic: allow all Mixer instances
+            'target_instances=65929_mix,131465_mix,65930_mix,131466_mix,65932_mix,131468_mix',
             ''
         ].join('\n');
     }
     return confText;
+}
+
+function readPluginConfText(confPath, fsMod) {
+    var f = fsMod || fs;
+    if (!confPath) return '';
+    try {
+        var raw = f.readFileSync(confPath, 'utf8');
+        return raw.length > 512 ? raw.slice(0, 512) : raw;
+    } catch (e) {
+        return '';
+    }
 }
 
 function defaultSystemctlShow(unit) {
@@ -689,6 +700,7 @@ function prepare(opts) {
     var pluginConfPath = path.join(cfg.runDir, 'plugin.conf');
     writeFileAtomic(pluginConfPath, buildPluginConf(cfg, state), 0o644, f);
     status.paths.pluginConf = pluginConfPath;
+    status.pluginConfText = readPluginConfText(pluginConfPath, f);
 
     // 7. Pre-create & initialize 256-byte SHM bridge (nobody:ent_audio 0664).
     try {
@@ -787,6 +799,7 @@ function confirm(opts) {
     status.avbssCmdline = readProcCmdline(avbssState.MainPID, cfg.procDir, f);
     status.alsaEnv = readProcSmartxEnv(alsaState.MainPID, cfg.procDir, f);
     status.loadedPlugins = readProcLoadedPlugins(alsaState.MainPID, cfg.procDir, f);
+    status.pluginConfText = readPluginConfText(path.join(cfg.runDir, 'plugin.conf'), f);
     status.shm = readSmartxShmSnapshot(cfg.shmPath, f);
 
     if (!wasArmed) {

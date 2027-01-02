@@ -653,7 +653,7 @@ static int run_alsa_stream(snd_pcm_t *pcm, uint8_t pcm_mode, unsigned channels, 
                 char lm[320];
                 snprintf(lm, sizeof(lm),
                          "mode=%u ch=%u rate=%u state=%d delay_valid=%d queued_frames=%ld queued_ms=%.2f target_frames=%lu target_ms=%.2f buffer_frames=%lu buffer_ms=%.2f period_frames=%lu period_ms=%.2f underruns=%u",
-                         (unsigned)pcm_mode, ch, rate_u, pcm_state, delay_valid, pending,
+                         (unsigned)pcm_mode, ch, (unsigned)rate_u, pcm_state, delay_valid, pending,
                          pending_ms, target_fill, target_ms, buf_frames, buffer_ms,
                          per_frames, period_ms,
                          __atomic_load_n(&g_stat.underruns, __ATOMIC_RELAXED));
@@ -2076,7 +2076,7 @@ int main(int argc, char **argv) {
             if (asd_shm_read_stat(g_smartx_shm, &pst_chk) && pst_chk.plugin_mono_ns > 0ull) {
                 uint64_t now_ns = now_mono_ns();
                 uint64_t age_ns = (now_ns >= pst_chk.plugin_mono_ns) ? (now_ns - pst_chk.plugin_mono_ns) : 0ull;
-                if (age_ns <= 450000000ull && (pst_chk.diag_flags & ASD_SHM_DIAG_PROC_CALLED)) {
+                if (age_ns <= 1200000000ull && (pst_chk.diag_flags & ASD_SHM_DIAG_PROC_CALLED)) {
                     plugin_live = 1;
                 }
             }
@@ -2090,7 +2090,7 @@ int main(int argc, char **argv) {
         int want_mode5_wake = 0;
         pthread_mutex_lock(&g_mu);
         if (g_active_pcm != NULL && g_active_pcm_mode == ASD_OUT_SMARTX_PLUGIN) {
-            want_mode5_wake = (have_alsa && want_on && mode == ASD_OUT_SMARTX_PLUGIN && wake_ok);
+            want_mode5_wake = (have_alsa && want_on && mode == ASD_OUT_SMARTX_PLUGIN && wake_ok && !plugin_live);
         } else {
             want_mode5_wake = (have_alsa && want_on && mode == ASD_OUT_SMARTX_PLUGIN && wake_ok &&
                                !plugin_live && mode5_want_since > 0.0 && (now - mode5_want_since) >= 0.25);

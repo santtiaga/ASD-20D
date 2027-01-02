@@ -243,7 +243,17 @@ int main(int argc, char** argv) {
     }
     float rAfterFade = rms(outData6[3]);
     assert(std::fabs(rAfterFade - rOemRef) < 0.002f);
-    std::printf("PASS: stale SHM fades cleanly to OEM passthrough (%.4f ~= %.4f)\n", rAfterFade, rOemRef);
+    AsdSmartxStat stStale;
+    assert(asd_shm_read_stat(shm, &stStale));
+    assert((stStale.diag_flags & ASD_SHM_DIAG_STALE_ASK) != 0u);
+    /* Fresh ask must clear STALE_ASK immediately */
+    asd_shm_write_ask(shm, &ask, 31u, nowNs());
+    assert(mod->mCore->processChild() == IasAudio::eIasAudioProcOK);
+    AsdSmartxStat stRecovered;
+    assert(asd_shm_read_stat(shm, &stRecovered));
+    assert((stRecovered.diag_flags & ASD_SHM_DIAG_STALE_ASK) == 0u);
+    std::printf("PASS: stale SHM fades cleanly and clears STALE_ASK on recovery (%.4f ~= %.4f, diag=0x%02x)\n",
+                rAfterFade, rOemRef, stRecovered.diag_flags);
 
     lib->destroyModule(mod);
     freeMockStream(inStream);
@@ -367,14 +377,20 @@ int main(int argc, char** argv) {
 
     destroyFn(iface);
 
-    /* 11. Test target_instances=65929_mix,131465_mix (skip GW2 131466_mix, prefer 6ch GW1 stat) */
+    /* 11. Test target_instances=65929_mix,131465_mix,65930_mix,131466_mix,65932_mix,131468_mix
+     *     Instantiate all 7 BRZ_2 mixers (6 GW + FingerPrintSink 65792_mix) and verify:
+     *       - FingerPrintSink 65792_mix is completely untouched
+     *       - All 6 GW mixers receive audio
+     *       - All three 6ch GW mixers are bit-identical on all 6 channels
+     *       - mixed_blocks == 15 (single DSP render per tick, NOT 90)
+     *       - Ping ch=3 isolates to ch 2 on 131466_mix; Ping ch=4 plays dual-tone on ch 3 */
     {
         FILE* fp = std::fopen(confPath.c_str(), "w");
         assert(fp != nullptr);
         std::fprintf(fp,
                      "wrap_type=mgu.mixer\norig_plugin=%s\nshm_path=%s\n"
                      "mix_sample_rate=48000\nmax_mix_gain=0.70\n"
-                     "target_instances=65929_mix,131465_mix\n",
+                     "target_instances=65929_mix,131465_mix,65930_mix,131466_mix,65932_mix,131468_mix\n",
                      mockOrigPath.c_str(), shmPath.c_str());
         std::fclose(fp);
     }
@@ -382,51 +398,107 @@ int main(int argc, char** argv) {
     auto* libTgt = dynamic_cast<IasAudio::IasPluginLibrary*>(ifaceTgt);
     assert(libTgt != nullptr);
 
-    std::vector<std::vector<float>> tIn2Data, tOut2Data, tIn6Data, tOut6Data, tInGw2Data, tOutGw2Data;
-    IasAudio::IasAudioStream* tIn2 = makeMockStream(2, 50, tIn2Data, frames1024);
-    IasAudio::IasAudioStream* tOut2 = makeMockStream(2, 51, tOut2Data, frames1024);
-    IasAudio::IasAudioStream* tIn6 = makeMockStream(2, 52, tIn6Data, frames1024);
-    IasAudio::IasAudioStream* tOut6 = makeMockStream(6, 53, tOut6Data, frames1024);
-    IasAudio::IasAudioStream* tInGw2 = makeMockStream(2, 54, tInGw2Data, frames1024);
-    IasAudio::IasAudioStream* tOutGw2 = makeMockStream(6, 55, tOutGw2Data, frames1024);
-    MockConfig cfgTgt2, cfgTgt6, cfgGw2;
-    cfgTgt2.addStreamMapping(tIn2, "in0", tOut2, "out0");
-    cfgTgt6.addStreamMapping(tIn6, "in0", tOut6, "out0");
-    cfgGw2.addStreamMapping(tInGw2, "in0", tOutGw2, "out0");
-
-    IasAudio::IasGenericAudioComp* modGw2 = libTgt->createModule(&cfgGw2, "mgu.mixer", "131466_mix");
-    IasAudio::IasGenericAudioComp* modTgt2 = libTgt->createModule(&cfgTgt2, "mgu.mixer", "65929_mix");
-    IasAudio::IasGenericAudioComp* modTgt6 = libTgt->createModule(&cfgTgt6, "mgu.mixer", "131465_mix");
-    assert(modGw2 && modTgt2 && modTgt6);
-    for (auto* m : { modGw2, modTgt2, modTgt6 }) {
-        m->mCore->mFrameLength = frames1024;
-        m->mCore->mSampleRate = 48000u;
-        assert(m->mCore->init() == IasAudio::eIasAudioProcOK);
+    struct MixerSlot {
+        const char* name;
+        uint32_t outCh;
+        std::vector<std::vector<float>> inData;
+        std::vector<std::vector<float>> outData;
+        IasAudio::IasAudioStream* inSt;
+        IasAudio::IasAudioStream* outSt;
+        MockConfig cfg;
+        IasAudio::IasGenericAudioComp* mod;
+    };
+    MixerSlot slots[7] = {
+        { "65792_mix",  2u, {}, {}, nullptr, nullptr, {}, nullptr }, /* FingerPrintSink (excluded) */
+        { "65929_mix",  2u, {}, {}, nullptr, nullptr, {}, nullptr }, /* GW1 2ch */
+        { "131465_mix", 6u, {}, {}, nullptr, nullptr, {}, nullptr }, /* GW1 6ch */
+        { "65930_mix",  2u, {}, {}, nullptr, nullptr, {}, nullptr }, /* GW2 2ch */
+        { "131466_mix", 6u, {}, {}, nullptr, nullptr, {}, nullptr }, /* GW2 6ch */
+        { "65932_mix",  2u, {}, {}, nullptr, nullptr, {}, nullptr }, /* GW5 2ch */
+        { "131468_mix", 6u, {}, {}, nullptr, nullptr, {}, nullptr }  /* GW5 6ch */
+    };
+    for (int i = 0; i < 7; ++i) {
+        slots[i].inSt = makeMockStream(2, 60 + i * 2, slots[i].inData, frames1024);
+        slots[i].outSt = makeMockStream(slots[i].outCh, 61 + i * 2, slots[i].outData, frames1024);
+        slots[i].cfg.addStreamMapping(slots[i].inSt, "in0", slots[i].outSt, "out0");
+        slots[i].mod = libTgt->createModule(&slots[i].cfg, "mgu.mixer", slots[i].name);
+        assert(slots[i].mod != nullptr);
+        slots[i].mod->mCore->mFrameLength = frames1024;
+        slots[i].mod->mCore->mSampleRate = 48000u;
+        assert(slots[i].mod->mCore->init() == IasAudio::eIasAudioProcOK);
     }
+
     ask.ping_ch = 0u;
     for (int b = 0; b < 15; ++b) {
         asd_shm_write_ask(shm, &ask, 31u, nowNs());
-        assert(modGw2->mCore->processChild() == IasAudio::eIasAudioProcOK);
-        assert(modTgt6->mCore->processChild() == IasAudio::eIasAudioProcOK);
-        assert(modTgt2->mCore->processChild() == IasAudio::eIasAudioProcOK);
+        for (int i = 0; i < 7; ++i) {
+            assert(slots[i].mod->mCore->processChild() == IasAudio::eIasAudioProcOK);
+        }
     }
-    assert(std::fabs(deltaRms(tOutGw2Data[3], rOemRef)) < 1e-5f); /* GW2 untouched! */
-    assert(deltaRms(tOut6Data[3], rOemRef) > 0.02f);             /* GW1 6ch mixed! */
-    assert(deltaRms(tOut2Data[0], rOemRef) > 0.01f);             /* GW1 2ch mixed! */
+
+    assert(std::fabs(deltaRms(slots[0].outData[0], rOemRef)) < 1e-5f); /* FingerPrintSink untouched */
+    assert(std::fabs(deltaRms(slots[0].outData[1], rOemRef)) < 1e-5f);
+    for (int i = 1; i < 7; ++i) {
+        if (slots[i].outCh == 2u) {
+            assert(deltaRms(slots[i].outData[0], rOemRef) > 0.01f);
+            assert(deltaRms(slots[i].outData[1], rOemRef) > 0.01f);
+        } else {
+            assert(deltaRms(slots[i].outData[3], rOemRef) > 0.02f);
+        }
+    }
+    /* All three 6ch GW mixers (slots 2, 4, 6) must be bit-identical on all 6 channels */
+    for (uint32_t c = 0; c < 6u; ++c) {
+        assert(std::memcmp(slots[2].outData[c].data(), slots[4].outData[c].data(),
+                           frames1024 * sizeof(float)) == 0);
+        assert(std::memcmp(slots[2].outData[c].data(), slots[6].outData[c].data(),
+                           frames1024 * sizeof(float)) == 0);
+    }
     AsdSmartxStat stTgt;
     assert(asd_shm_read_stat(shm, &stTgt));
-    assert(stTgt.active_zones == 2u);
-    assert(std::strcmp(stTgt.instance_name, "131465_mix") == 0);
-    std::printf("PASS: target_instances filter (zones=%u owner=%s gw2Delta=%.6f gw1_6LFE=%.4f gw1_2L=%.4f)\n",
-                stTgt.active_zones, stTgt.instance_name, deltaRms(tOutGw2Data[3], rOemRef),
-                deltaRms(tOut6Data[3], rOemRef), deltaRms(tOut2Data[0], rOemRef));
+    assert(stTgt.active_zones == 6u);
+    assert(stTgt.mixed_blocks == 15u);
 
-    libTgt->destroyModule(modGw2);
-    libTgt->destroyModule(modTgt2);
-    libTgt->destroyModule(modTgt6);
-    freeMockStream(tIn2); freeMockStream(tOut2);
-    freeMockStream(tIn6); freeMockStream(tOut6);
-    freeMockStream(tInGw2); freeMockStream(tOutGw2);
+    /* Ping ch=3 -> strictly ch 2 on 131466_mix (slot 4) */
+    ask.ping_ch = 3u;
+    for (int b = 0; b < 10; ++b) {
+        asd_shm_write_ask(shm, &ask, 31u, nowNs());
+        for (int i = 0; i < 7; ++i) {
+            assert(slots[i].mod->mCore->processChild() == IasAudio::eIasAudioProcOK);
+        }
+    }
+    float p3Hit = deltaRms(slots[4].outData[2], rOemRef);
+    assert(p3Hit > 0.02f);
+    for (uint32_t c = 0; c < 6u; ++c) {
+        if (c == 2u) continue;
+        assert(std::fabs(deltaRms(slots[4].outData[c], rOemRef)) < 1e-5f);
+    }
+
+    /* Ping ch=4 -> dual-tone strictly on ch 3 on 131466_mix (slot 4) */
+    ask.ping_ch = 4u;
+    for (int b = 0; b < 10; ++b) {
+        asd_shm_write_ask(shm, &ask, 31u, nowNs());
+        for (int i = 0; i < 7; ++i) {
+            assert(slots[i].mod->mCore->processChild() == IasAudio::eIasAudioProcOK);
+        }
+    }
+    float p4Hit = deltaRms(slots[4].outData[3], rOemRef);
+    assert(p4Hit > 0.02f);
+    for (uint32_t c = 0; c < 6u; ++c) {
+        if (c == 3u) continue;
+        assert(std::fabs(deltaRms(slots[4].outData[c], rOemRef)) < 1e-5f);
+    }
+
+    std::printf("PASS: 6-GW shared DSP (zones=%u blocks=%u fpDelta=%.6f gw2LFE=%.4f p3=%.4f p4=%.4f owner=%s)\n",
+                stTgt.active_zones, stTgt.mixed_blocks,
+                deltaRms(slots[0].outData[0], rOemRef),
+                deltaRms(slots[4].outData[3], rOemRef),
+                p3Hit, p4Hit, stTgt.instance_name);
+
+    for (int i = 0; i < 7; ++i) {
+        libTgt->destroyModule(slots[i].mod);
+        freeMockStream(slots[i].inSt);
+        freeMockStream(slots[i].outSt);
+    }
     destroyFn(ifaceTgt);
 
     ::dlclose(h);
